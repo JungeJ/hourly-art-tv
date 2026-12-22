@@ -355,18 +355,21 @@ The first command prints the port to use in the second. Then add
 
 ## License and credits
 
-The code is available under the [MIT License](LICENSE): you may use, change
-and share it, also commercially, as long as you keep the copyright and
-license notice.
+**Free for noncommercial use.** This app is available under the
+[PolyForm Noncommercial License 1.0.0](LICENSE): you may use, change and share
+it for any noncommercial purpose, as long as you pass on the license and its
+notices. Commercial use isn't allowed. The source is public, but because of
+this limit it isn't "open source" in the strict sense.
 
 - **Original idea and code:** [hourly-art](https://github.com/ErwinJunge/hourly-art)
-  by Erwin Junge, MIT License.
+  by Erwin Junge. The parts that come from it stay under his
+  [MIT License](LICENSE-hourly-art).
 - **Samsung TV app and 4K helper:** [JungeJ](https://github.com/JungeJ),
   built with [Claude Code](https://claude.com/claude-code).
 - **Fonts:** [Cormorant Garamond](tv/fonts/OFL-Cormorant.txt) and
   [Inter](tv/fonts/OFL-Inter.txt), SIL Open Font License.
 
-**The MIT License doesn't cover the artworks.** They are downloaded from the
+**These licenses don't cover the artworks.** They are downloaded from the
 museums, under the museums' own terms:
 
 - **The Met** and **[Cleveland Museum of Art](https://www.clevelandart.org/open-access)**:
@@ -374,7 +377,6 @@ museums, under the museums' own terms:
 - **[Rijksmuseum](https://data.rijksmuseum.nl/)**: only images marked as public domain.
 - **Van Gogh Museum**: free for **non-commercial use only**; see its
   [terms](https://www.vangoghmuseum.nl/en/about/organisation/terms-and-conditions/use-and-permissions-of-collection-images).
-  Remove this source if you use the app commercially.
 
 This is an independent project. It isn't affiliated with or endorsed by
 Samsung or any of these museums.
