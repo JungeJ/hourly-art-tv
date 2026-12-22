@@ -1,0 +1,38 @@
+services:
+  hourly-art:
+    build:
+      context: .
+      dockerfile: helper/Dockerfile
+    container_name: hourly-art
+    restart: unless-stopped
+    ports:
+      # 8080 is often taken by another service, so the helper
+      # is reached on 8095
+      - "8095:8080"
+    volumes:
+      - ./data:/data
+    environment:
+      # Your time zone, such as Europe/Amsterdam or America/New_York. Changes
+      # are aligned to the clock in this zone
+      TZ: Etc/UTC
+      # Minutes between artworks (60 = on the hour, like the original).
+      # Can also be changed on the TV; the TV's choice wins.
+      INTERVAL_MINUTES: "60"
+      # Around works that aren't 16:9: blur, mat or solid.
+      # Can also be changed on the TV; the TV's choice wins.
+      SURROUND: "blur"
+      # Which works to choose from: all, paintings, met-paintings, rijks,
+      # cleveland, vangogh, prints, japanese or european. Can also be
+      # changed on the TV.
+      COLLECTION: "all"
+      # Religious scenes (Bible stories, saints): show or hide. Also on the TV.
+      RELIGIOUS: "show"
+      # Skip scans narrower than this many pixels (2880 = at most 1.33x upscale)
+      MIN_WIDTH: "2880"
+      # Share of a work that may be cropped away to fill the screen.
+      # 0 = never crop: always show the whole work
+      CROP_THRESHOLD: "0"
+      # Works kept for offline use (168 = a week of hourly changes, ~1-2 GB)
+      KEEP: "168"
+      # x265 quality: lower is better and bigger (14 is near-transparent)
+      ENCODE_CRF: "14"

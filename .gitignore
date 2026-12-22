@@ -1,0 +1,10 @@
+data/
+**/__pycache__/
+*.wgt
+build/
+
+# Written into tv/ when building; these identify your signing certificate
+.manifest.tmp
+author-signature.xml
+signature*.xml
+*.p12

@@ -1,0 +1,798 @@
+/* Hourly Art without the Raspberry Pi ("This TV only · HD").
+ *
+ * The TV fetches artwork from the museums itself and composes each frame
+ * on a canvas at 1920x1080, the resolution the TV draws web pages at. It
+ * is a port of the helper's sources.py and frames.py, minus the 4K video
+ * (a TV can't encode that), and answers the same small API as the helper,
+ * so main.js treats both the same:
+ *
+ *   GET  /api/current   the artwork to show, or a 503 while preparing one
+ *   POST /api/next      skip to another artwork
+ *   GET  /api/settings  interval, surround, collection, religious
+ *   POST /api/settings  change them
+ *
+ * Settings and work lists are kept in localStorage. A packaged Tizen app
+ * may read any site, so the Cleveland and Van Gogh museums work here even
+ * though their servers don't allow it for ordinary web pages.
+ */
+window.LocalArt = (function () {
+  "use strict";
+
+  var MET_API = "https://collectionapi.metmuseum.org/public/collection/v1";
+  var MET_SEARCH = MET_API + ".1/search";
+  var RIJKS_SEARCH = "https://data.rijksmuseum.nl/search/collection";
+  var CLEVELAND_API = "https://openaccess-api.clevelandart.org/api/artworks/";
+  var VGM = "https://www.vangoghmuseum.nl";
+  var AAT_ENGLISH = "http://vocab.getty.edu/aat/300388277";
+
+  var W = 1920, H = 1080;
+  var MIN_WIDTH = 1440;          // at most a 1.33x upscale, as on the Pi
+  var MIN_SATURATION = 12;       // below this it's a black-and-white photo
+  var NEAR_FULL = 0.02;          // this close to 16:9 just fills the screen
+  var POOL_DAYS = 7;             // work lists are refreshed weekly
+  var TRIES = 20;
+
+  var POOLS = ["paintings", "japanese", "european", "rijks", "cleveland", "vangogh"];
+  var PORTRAIT_POOLS = { vangogh: true };
+  var COLLECTIONS = {
+    all: POOLS,
+    paintings: ["paintings", "rijks", "cleveland", "vangogh"],
+    "met-paintings": ["paintings"],
+    rijks: ["rijks"],
+    cleveland: ["cleveland"],
+    vangogh: ["vangogh"],
+    prints: ["japanese", "european"],
+    japanese: ["japanese"],
+    european: ["european"]
+  };
+  var INTERVALS = [15, 30, 60, 120, 180, 360];
+  var SURROUNDS = ["blur", "mat", "solid"];
+  var DEFAULTS = { interval_minutes: 60, surround: "blur", collection: "all", religious: "show" };
+
+  // --- Filters (the same as the helper's sources.py) -------------------------
+
+  var JAPANESE_ARTISTS = ["Hokusai", "Hiroshige", "Kiyonaga", "Harunobu", "Kuniyoshi", "Kiyochika"];
+  var EUROPEAN_ARTISTS = ["Dürer", "Rembrandt", "Piranesi", "Goya", "Whistler", "Canaletto"];
+  var JAPANESE_EXCLUDE = ["shunga", "erotic", "erotica", "lovers", "couple", "embrace",
+                          "making love", "pillow", "nude"];
+  var JAPANESE_TITLE_EXCLUDE = /embrac|lover|erotic|shunga|making love|couple|pillow/i;
+  var MET_TITLE_EXCLUDE = /\bnudes?\b|naked/i;
+  var RIJKS_EXCLUDE = ["naakt", "naakte", "nude", "naked", "bloot"];
+  var RIJKS_TITLE_EXCLUDE = new RegExp(
+    "naakt|\\bnudes?\\b|naked|venus|dana[eë]|bath?sh?eba|susanna|leda|cleopatra|" +
+    "lucretia|nymph|nimf|bathers|baders|adam (and|en) eva?", "i");
+  var RIJKS_ICONCLASS_EXCLUDE = /iconclass\.org\/(31A[AB]|9[2-8])/;
+  var RIJKS_ICONCLASS_RELIGIOUS = /iconclass\.org\/(11|7)/;
+  var NUDE_TEXT = /\bnudes?\b|naked|naakt/i;
+  var MET_TAG_RELIGIOUS = new RegExp(
+    "christ|jesus|virgin|madonna|saint|apostle|holy family|bibl|angel|annunciation|" +
+    "nativity|adoration|lamentation|piet[aà]|crucifi|prophet|resurrection|" +
+    "buddh|bodhisattva|deit(y|ies)|\\bgod\\b|religio", "i");
+  var RELIGIOUS_TITLE = new RegExp(
+    "\\b(christ|jesus|virgin|madonna|magdalen\\w*|holy|crucifi\\w*|flight into egypt|" +
+    "apostles?|annunciation|nativity|resurrection|lamentation|piet[aà]|adoration|magi|" +
+    "baptism|evangelists?|prophets?|angels?|archangel|trinity|calvary|golgotha|" +
+    "entombment|deposition|ascension|assumption|last supper|prodigal son|abraham|isaac|" +
+    "moses|judith|samson|tobias|tobit|jonah|lazarus|john the baptist|pope|bishop|" +
+    "monks?|nuns?|heilige|christus|kruisiging|aanbidding|bewening|graflegging|" +
+    "apostel\\w*|engel\\w*|bijbel\\w*|vlucht naar egypte)\\b", "i");
+
+  function unsuitable(why) {
+    var e = new Error(why);
+    e.unsuitable = true;
+    return e;
+  }
+
+  // --- Storage ----------------------------------------------------------------
+
+  var PREFIX = "hourlyart.tv.";
+  function load(key, fallback) {
+    try {
+      var v = localStorage.getItem(PREFIX + key);
+      return v ? JSON.parse(v) : fallback;
+    } catch (e) { return fallback; }
+  }
+  function save(key, value) {
+    try { localStorage.setItem(PREFIX + key, JSON.stringify(value)); } catch (e) {
+      console.warn("couldn't save " + key, e);
+    }
+  }
+
+  var settings = Object.assign({}, DEFAULTS, load("settings", {}));
+
+  // --- HTTP -------------------------------------------------------------------
+
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  function getText(url, headers, timeout) {
+    return new Promise(function (resolve, reject) {
+      var x = new XMLHttpRequest();
+      x.open("GET", url);
+      x.timeout = timeout || 30000;
+      Object.keys(headers || {}).forEach(function (k) { x.setRequestHeader(k, headers[k]); });
+      x.onload = function () {
+        if (x.status === 200) resolve(x.responseText);
+        else reject(new Error(url.split("/")[2] + " replied " + x.status));
+      };
+      x.onerror = x.ontimeout = function () {
+        var e = new Error("can't reach " + url.split("/")[2]);
+        e.network = true;
+        reject(e);
+      };
+      x.send();
+    });
+  }
+
+  function getJSON(url, headers, timeout) {
+    return getText(url, headers, timeout).then(JSON.parse);
+  }
+
+  function query(params) {
+    return Object.keys(params).map(function (k) {
+      return encodeURIComponent(k) + "=" + encodeURIComponent(params[k]);
+    }).join("&");
+  }
+
+  // --- Building the work lists ------------------------------------------------
+
+  async function metSearchIds(params) {
+    var ids = [], off = 0;
+    for (;;) {
+      var res = await getJSON(MET_SEARCH + "?" + query(Object.assign({}, params, { limit: 500, offset: off })));
+      if (typeof res.total !== "number") throw new Error("unexpected Met search reply");
+      ids = ids.concat(res.objectIDs || []);
+      off += 500;
+      await sleep(1000);  // the Met blocks bursts
+      if (off >= res.total || off >= 10000) return ids.map(String);
+    }
+  }
+
+  async function metArtists(dept, artists, excluded) {
+    var rows = [];
+    for (var i = 0; i < artists.length; i++) {
+      var ids = await metSearchIds({ q: artists[i], departmentId: dept, artistOrCulture: "true",
+                                     isPublicDomain: "true", hasImages: "true" });
+      ids.forEach(function (id) { if (!excluded[id]) rows.push([id, artists[i]]); });
+    }
+    return rows;
+  }
+
+  async function rijksSearch(url) {
+    var ids = [];
+    while (url) {
+      var res = await getJSON(url);
+      if (!Array.isArray(res.orderedItems)) throw new Error("unexpected Rijksmuseum reply");
+      res.orderedItems.forEach(function (item) { ids.push(item.id.split("/").pop()); });
+      url = res.next && res.next.id;
+      await sleep(1000);
+    }
+    return ids;
+  }
+
+  var BUILDERS = {
+    paintings: async function () {
+      var res = await getJSON(MET_API + "/objects?departmentIds=11", null, 60000);
+      return res.objectIDs.map(function (id) { return [String(id), ""]; });
+    },
+    japanese: async function () {
+      var excluded = {};
+      for (var i = 0; i < JAPANESE_EXCLUDE.length; i++) {
+        (await metSearchIds({ q: JAPANESE_EXCLUDE[i], departmentId: 6 }))
+          .forEach(function (id) { excluded[id] = true; });
+      }
+      return metArtists(6, JAPANESE_ARTISTS, excluded);
+    },
+    european: function () { return metArtists(9, EUROPEAN_ARTISTS, {}); },
+    rijks: async function () {
+      var excluded = {};
+      for (var i = 0; i < RIJKS_EXCLUDE.length; i++) {
+        (await rijksSearch(RIJKS_SEARCH + "?type=painting&description=" + RIJKS_EXCLUDE[i]))
+          .forEach(function (id) { excluded[id] = true; });
+      }
+      var ids = await rijksSearch(RIJKS_SEARCH + "?type=painting&imageAvailable=true");
+      return ids.filter(function (id) { return !excluded[id]; }).map(function (id) { return [id, ""]; });
+    },
+    cleveland: async function () {
+      var rows = [], skip = 0;
+      for (;;) {
+        var res = await getJSON(CLEVELAND_API + "?" + query({ type: "Painting", cc0: 1, has_image: 1,
+                                                               fields: "id", limit: 1000, skip: skip }), null, 120000);
+        if (!Array.isArray(res.data)) throw new Error("unexpected Cleveland reply");
+        res.data.forEach(function (a) { rows.push([String(a.id), ""]); });
+        skip += 1000;
+        await sleep(1000);
+        if (!res.data.length || skip >= res.info.total) return rows;
+      }
+    },
+    vangogh: async function () {
+      var rows = [], start = 0;
+      for (;;) {
+        var res = await getJSON(VGM + "/en/collection/search?" + query({ q: "", Type: "painting",
+                                                                          Artist: "Vincent van Gogh", from: start }));
+        var re = /href="\/en\/collection\/([A-Za-z0-9]+)"/g, m, found = {};
+        while ((m = re.exec(res.resultsHtml || ""))) found[m[1]] = true;
+        var ids = Object.keys(found);
+        ids.forEach(function (id) { rows.push([id, ""]); });
+        start += 24;
+        await sleep(1000);
+        if (!ids.length || !res.hasMoreResults) return rows;
+      }
+    }
+  };
+
+  // A pool's work list, built the first time it's needed and then weekly
+  async function pool(name) {
+    var cached = load("pool." + name, null);
+    var fresh = cached && Date.now() - cached.t < POOL_DAYS * 86400000;
+    if (fresh && cached.rows.length) return cached.rows;
+    status = "building the work list";
+    try {
+      var rows = await BUILDERS[name]();
+      if (!rows.length) throw new Error("no works found");
+      var seen = {};
+      rows = rows.filter(function (r) { return !seen[r[0]] && (seen[r[0]] = true); });
+      save("pool." + name, { t: Date.now(), rows: rows });
+      return rows;
+    } catch (e) {
+      // An old list beats none while a museum is unreachable
+      if (cached && cached.rows.length) return cached.rows;
+      throw e;
+    }
+  }
+
+  // A pool first, then (in pools built per artist) an artist, then a work
+  async function pick() {
+    var pools = COLLECTIONS[settings.collection] || POOLS;
+    var name = pools[Math.floor(Math.random() * pools.length)];
+    var rows = await pool(name);
+    var artists = {};
+    rows.forEach(function (r) { if (r[1]) artists[r[1]] = true; });
+    var names = Object.keys(artists);
+    if (names.length) {
+      var a = names[Math.floor(Math.random() * names.length)];
+      rows = rows.filter(function (r) { return r[1] === a; });
+    }
+    var row = rows[Math.floor(Math.random() * rows.length)];
+    return { pool: name, id: row[0], artist: row[1] };
+  }
+
+  // --- Looking up one work ----------------------------------------------------
+
+  async function metObject(pool, id, artist) {
+    var obj = await getJSON(MET_API + "/objects/" + id);
+    if (!obj.isPublicDomain || !obj.primaryImage) throw unsuitable("not public domain or no image");
+    if (artist && (obj.artistDisplayName || "").indexOf(artist) < 0) throw unsuitable("artist mismatch");
+    var title = obj.title || "";
+    var tags = (obj.tags || []).map(function (t) { return t.term || ""; });
+    if (tags.some(function (t) { return /Nude/.test(t); }) || MET_TITLE_EXCLUDE.test(title)) throw unsuitable("nude");
+    if (pool === "japanese" && JAPANESE_TITLE_EXCLUDE.test(title)) throw unsuitable("possible shunga");
+    return {
+      name: "met-" + id, url: obj.primaryImage, title: title,
+      artist: obj.artistDisplayName || "", date: obj.objectDate || "",
+      religious: RELIGIOUS_TITLE.test(title) || tags.some(function (t) { return MET_TAG_RELIGIOUS.test(t); })
+    };
+  }
+
+  function english(items) {
+    items = (items || []).filter(function (i) { return i && typeof i === "object"; });
+    var eng = items.filter(function (i) {
+      return (i.language || []).some(function (l) { return l.id === AAT_ENGLISH; });
+    });
+    var first = eng.concat(items)[0];
+    return (first && first.content) || "";
+  }
+
+  async function rijksObject(id) {
+    var ld = { Accept: "application/ld+json" };
+    var obj = await getJSON("https://id.rijksmuseum.nl/" + id, ld);
+    var url = null;
+    (obj.subject_of || []).forEach(function (subj) {
+      (subj.digitally_carried_by || []).forEach(function (dig) {
+        if (url) return;
+        var pd = (dig.referred_to_by || []).some(function (r) {
+          return (r.content || "").indexOf("creativecommons.org/publicdomain/") >= 0;
+        });
+        if (pd) {
+          (dig.access_point || []).forEach(function (a) {
+            if (!url && (a.id || "").indexOf("iiif") >= 0) url = a.id;
+          });
+        }
+      });
+    });
+    if (!url) throw unsuitable("no public-domain image");
+    var produced = obj.produced_by || {};
+    var title = english((obj.identified_by || []).filter(function (i) { return i.type === "Name"; }));
+    if (RIJKS_TITLE_EXCLUDE.test(title)) throw unsuitable("nude by title");
+    var religious = RELIGIOUS_TITLE.test(title);
+    var shows = obj.shows && obj.shows[0] && obj.shows[0].id;
+    if (shows) {
+      var rec = await getJSON(shows, ld);
+      (rec.represents_instance_of_type || []).forEach(function (t) {
+        (t.equivalent || []).forEach(function (eq) {
+          if (RIJKS_ICONCLASS_EXCLUDE.test(eq.id || "")) throw unsuitable("excluded subject");
+          if (RIJKS_ICONCLASS_RELIGIOUS.test(eq.id || "")) religious = true;
+        });
+      });
+    }
+    return {
+      name: "rijks-" + id, url: url.replace(/\/full\/(max|full)\//, "/full/!1920,1920/"),
+      title: title, artist: english(produced.referred_to_by),
+      date: english((produced.timespan || {}).identified_by), religious: religious
+    };
+  }
+
+  async function clevelandObject(id) {
+    var obj = (await getJSON(CLEVELAND_API + id)).data || {};
+    if (obj.share_license_status !== "CC0") throw unsuitable("not CC0");
+    var url = obj.images && obj.images.print && obj.images.print.url;
+    if (!url) throw unsuitable("no image");
+    var title = obj.title || "";
+    var text = [title, obj.description, obj.did_you_know].filter(Boolean).join(" ");
+    if (MET_TITLE_EXCLUDE.test(title) || RIJKS_TITLE_EXCLUDE.test(title) || NUDE_TEXT.test(text)) {
+      throw unsuitable("nude");
+    }
+    var creator = ((obj.creators || [])[0] || {}).description || "";
+    var artist = creator.replace(/\s*\(.*$/, "").trim();
+    if (!artist && obj.culture) artist = Array.isArray(obj.culture) ? obj.culture[0] : String(obj.culture);
+    return { name: "cma-" + id, url: url, title: title, artist: artist,
+             date: obj.creation_date || "", religious: RELIGIOUS_TITLE.test(title) };
+  }
+
+  async function vangoghObject(id) {
+    var page = await getText(VGM + "/en/collection/" + id);
+    var doc = new DOMParser().parseFromString(page, "text/html");
+    function meta(prop) {
+      var el = doc.querySelector('meta[property="' + prop + '"]');
+      return el ? el.getAttribute("content") : "";
+    }
+    var og = meta("og:title"), cut = og.indexOf(" - ");
+    var artist = cut > 0 ? og.slice(0, cut) : "", title = cut > 0 ? og.slice(cut + 3) : "";
+    var image = /iiif\.micr\.io\/([A-Za-z0-9]+)\//.exec(meta("og:image"));
+    if (!title || !image) throw unsuitable("page without title or image");
+    // og:image:alt reads 'Vincent van Gogh, The Potato Eaters, 1885'
+    var alt = meta("og:image:alt").split(", ");
+    if (MET_TITLE_EXCLUDE.test(title) || RIJKS_TITLE_EXCLUDE.test(title)) throw unsuitable("nude");
+    return { name: "vgm-" + id, url: "https://iiif.micr.io/" + image[1] + "/full/!1920,1920/0/default.jpg",
+             title: title, artist: artist, date: alt.length >= 3 ? alt[alt.length - 1] : "",
+             religious: RELIGIOUS_TITLE.test(title) };
+  }
+
+  async function lookup(row) {
+    var info;
+    if (row.pool === "rijks") info = await rijksObject(row.id);
+    else if (row.pool === "cleveland") info = await clevelandObject(row.id);
+    else if (row.pool === "vangogh") info = await vangoghObject(row.id);
+    else info = await metObject(row.pool, row.id, row.artist);
+    info.pool = row.pool;
+    info.caption = info.title + " — " + (info.artist || "unknown") + (info.date ? " (" + info.date + ")" : "");
+    return info;
+  }
+
+  // --- Composing a frame (a port of the helper's frames.py) --------------------
+
+  function loadImg(url) {
+    return new Promise(function (resolve, reject) {
+      var img = new Image();
+      // A browser preview may only read pixels of images that allow it; the
+      // TV app (a file:// page) may read any
+      if (location.protocol !== "file:") img.crossOrigin = "anonymous";
+      img.onload = function () { resolve(img); };
+      img.onerror = function () { reject(new Error("the image didn't load")); };
+      img.src = url;
+    });
+  }
+
+  function canvas(w, h) {
+    var c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    var ctx = c.getContext("2d");
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    return c;
+  }
+
+  function lum(c) { return (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255; }
+  function mix(a, b, t) { return a.map(function (x, i) { return Math.round(x + (b[i] - x) * t); }); }
+  function rgb(c) { return "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")"; }
+
+  function meanColor(data) {
+    var s = [0, 0, 0], n = data.length / 4;
+    for (var i = 0; i < data.length; i += 4) { s[0] += data[i]; s[1] += data[i + 1]; s[2] += data[i + 2]; }
+    return s.map(function (v) { return v / n; });
+  }
+
+  // PIL's HSV saturation (0-255) and Rec. 601 luma, per pixel
+  function sat(r, g, b) { var mx = Math.max(r, g, b); return mx ? (mx - Math.min(r, g, b)) * 255 / mx : 0; }
+  function luma(r, g, b) { return (r * 299 + g * 587 + b * 114) / 1000; }
+
+  function isGreyScale(g) {
+    if (Math.min.apply(null, g) > 70 || Math.max.apply(null, g) < 170) return false;
+    var edges = [], i;
+    for (i = 0; i < g.length - 2; i++) if (Math.abs(g[i + 2] - g[i]) > 6) edges.push(i);
+    var steps = edges.filter(function (e, k) { return k === 0 || e - edges[k - 1] > 2; }).length;
+    var flat = 0;
+    for (i = 1; i < g.length; i++) if (Math.abs(g[i] - g[i - 1]) <= 2) flat++;
+    return steps >= 8 && flat / g.length > 0.5;
+  }
+
+  // The y (in source pixels) where a calibration strip starts, or 0
+  function stripTop(img) {
+    var w = 400, h = Math.max(1, Math.round(img.naturalHeight * w / img.naturalWidth));
+    var c = canvas(w, h), ctx = c.getContext("2d");
+    ctx.drawImage(img, 0, 0, w, h);
+    var d = ctx.getImageData(0, 0, w, h).data, hits = [];
+    for (var y = Math.floor(h * 2 / 3); y < h; y++) {
+      var start = 0;
+      for (var x = 0; x <= w; x++) {
+        var o = (y * w + x) * 4;
+        if (x === w || (sat(d[o], d[o + 1], d[o + 2]) > 25 && luma(d[o], d[o + 1], d[o + 2]) > 60)) {
+          if (x - start >= Math.floor(w / 6)) {
+            var g = [];
+            for (var i = start; i < x; i++) { var p = (y * w + i) * 4; g.push(luma(d[p], d[p + 1], d[p + 2])); }
+            if (isGreyScale(g)) { hits.push(y); break; }
+          }
+          start = x + 1;
+        }
+      }
+    }
+    if (!hits.length) return 0;
+    var bands = [], cur = [hits[0]];
+    for (var k = 1; k < hits.length; k++) {
+      if (hits[k] - cur[cur.length - 1] <= 2) cur.push(hits[k]); else { bands.push(cur); cur = [hits[k]]; }
+    }
+    bands.push(cur);
+    var band = bands.reduce(function (a, b) { return b.length > a.length ? b : a; });
+    return band.length >= h * 0.015 ? Math.floor(Math.max(0, band[0] - 3) * img.naturalHeight / h) : 0;
+  }
+
+  // Fit (sw x sh) into a box, returning the drawn size
+  function fit(sw, sh, bw, bh) {
+    var s = Math.min(bw / sw, bh / sh);
+    return [Math.round(sw * s), Math.round(sh * s)];
+  }
+
+  var grainPattern = null;
+  function grain(ctx, amount) {
+    if (!grainPattern) {
+      var n = canvas(256, 256), nc = n.getContext("2d"), id = nc.createImageData(256, 256);
+      for (var i = 0; i < id.data.length; i += 4) {
+        var v = 128 + (Math.random() - 0.5) * 2 * 48;
+        id.data[i] = id.data[i + 1] = id.data[i + 2] = v;
+        id.data[i + 3] = 255;
+      }
+      nc.putImageData(id, 0, 0);
+      grainPattern = ctx.createPattern(n, "repeat");
+    }
+    ctx.save();
+    ctx.globalCompositeOperation = "overlay";
+    ctx.globalAlpha = amount / 48;
+    ctx.fillStyle = grainPattern;
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
+
+  function shadow(ctx, x, y, w, h, blur, opacity, offset) {
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0," + opacity + ")";
+    ctx.shadowBlur = blur;
+    ctx.shadowOffsetY = offset;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(x, y, w, h);
+    ctx.restore();
+  }
+
+  var SURROUND_STYLES = {
+    solid: function (ctx, src, color) {
+      ctx.fillStyle = rgb(color);
+      ctx.fillRect(0, 0, W, H);
+      var s = fit(src.sw, src.sh, W, H);
+      ctx.drawImage(src.img, src.sx, src.sy, src.sw, src.sh, (W - s[0]) / 2 | 0, (H - s[1]) / 2 | 0, s[0], s[1]);
+    },
+    blur: function (ctx, src) {
+      // Background: the work covering a small padded canvas, blurred there
+      // (the padding keeps the blur from fading at the edges)
+      var lw = 480, lh = 270, pad = 70;
+      var b = canvas(lw + 2 * pad, lh + 2 * pad), bc = b.getContext("2d");
+      var s = Math.max(b.width / src.sw, b.height / src.sh);
+      bc.drawImage(src.img, src.sx, src.sy, src.sw, src.sh,
+                   (b.width - src.sw * s) / 2, (b.height - src.sh * s) / 2, src.sw * s, src.sh * s);
+      var blurred = canvas(lw, lh), blc = blurred.getContext("2d");
+      blc.filter = "blur(22px) saturate(0.85)";
+      blc.drawImage(b, -pad, -pad);
+      // Aim for the same dimmed brightness whatever the work
+      var l = lum(meanColor(blc.getImageData(0, 0, lw, lh).data));
+      ctx.filter = "brightness(" + Math.min(2.5, Math.max(0.3, 0.2 / Math.max(l, 0.01))) + ")";
+      ctx.drawImage(blurred, 0, 0, W, H);
+      ctx.filter = "none";
+      // A gentle vignette draws the eye to the work
+      ctx.save();
+      ctx.globalCompositeOperation = "multiply";
+      ctx.setTransform(W / 256, 0, 0, H / 256, 0, 0);
+      var g = ctx.createRadialGradient(128, 128, 0, 128, 128, 128);
+      g.addColorStop(0, "rgb(255,255,255)");
+      g.addColorStop(1, "rgb(166,166,166)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 256, 256);
+      ctx.restore();
+      grain(ctx, 5);
+      var m = Math.round(H * 0.05), a = fit(src.sw, src.sh, W - 2 * m, H - 2 * m);
+      var x = (W - a[0]) / 2 | 0, y = (H - a[1]) / 2 | 0;
+      shadow(ctx, x, y, a[0], a[1], 60, 0.6, 9);
+      ctx.drawImage(src.img, src.sx, src.sy, src.sw, src.sh, x, y, a[0], a[1]);
+    },
+    mat: function (ctx, src, color) {
+      var t = canvas(64, 64), tc = t.getContext("2d");
+      tc.drawImage(src.img, src.sx, src.sy, src.sw, src.sh, 0, 0, 64, 64);
+      var dark = lum(meanColor(tc.getImageData(0, 0, 64, 64).data)) < 0.3;
+      var mat = mix(dark ? [36, 34, 32] : [240, 235, 226], color, 0.18);
+      var bevel = mix(mat, [255, 255, 255], dark ? 0.25 : 0.55);
+      var m = Math.round(H * 0.075), a = fit(src.sw, src.sh, W - 2 * m, H - 2 * m);
+      var x = (W - a[0]) / 2 | 0, y = ((H - a[1]) / 2 | 0) - Math.round(H * 0.006), b = 6;
+      ctx.fillStyle = rgb(mat);
+      ctx.fillRect(0, 0, W, H);
+      grain(ctx, 4);
+      shadow(ctx, x - b, y - b, a[0] + 2 * b, a[1] + 2 * b, 10, 0.25, 2);
+      ctx.fillStyle = rgb(bevel);
+      ctx.fillRect(x - b, y - b, a[0] + 2 * b, a[1] + 2 * b);
+      shadow(ctx, x, y, a[0], a[1], 8, 0.35, 1.5);
+      ctx.drawImage(src.img, src.sx, src.sy, src.sw, src.sh, x, y, a[0], a[1]);
+    }
+  };
+
+  // How text should look over part of the frame: light, dim or busy
+  var AREAS = { label: [0.05, 0.77, 0.58, 0.94], clock: [0.72, 0.79, 0.95, 0.94] };
+  function tones(frame) {
+    var s = canvas(384, 216), sc = s.getContext("2d");
+    sc.drawImage(frame, 0, 0, 384, 216);
+    var out = {};
+    Object.keys(AREAS).forEach(function (k) {
+      var a = AREAS[k], x0 = Math.round(a[0] * 384), y0 = Math.round(a[1] * 216);
+      var d = sc.getImageData(x0, y0, Math.round(a[2] * 384) - x0, Math.round(a[3] * 216) - y0).data;
+      var vals = [];
+      for (var i = 0; i < d.length; i += 4) vals.push(luma(d[i], d[i + 1], d[i + 2]) / 255);
+      var mean = vals.reduce(function (p, v) { return p + v; }, 0) / vals.length;
+      var sd = Math.sqrt(vals.reduce(function (p, v) { return p + (v - mean) * (v - mean); }, 0) / vals.length);
+      out[k] = mean > 0.62 && sd < 0.12 ? "light" : mean < 0.25 && sd < 0.1 ? "dim" : "busy";
+    });
+    return out;
+  }
+
+  function median(vals) { vals.sort(function (a, b) { return a - b; }); return vals[vals.length >> 1]; }
+
+  async function compose(img, surround, allowPortrait) {
+    var w0 = img.naturalWidth, h0 = img.naturalHeight, portrait = w0 < h0;
+    if (portrait && !allowPortrait) throw unsuitable("portrait (" + w0 + "x" + h0 + ")");
+    if ((portrait ? h0 : w0) < (portrait ? H : MIN_WIDTH)) throw unsuitable("too small (" + w0 + "x" + h0 + ")");
+    if (portrait) surround = "mat";
+
+    var top = stripTop(img);
+    var src = { img: img, sx: 0, sy: 0, sw: w0, sh: top || h0 };
+
+    var small = canvas(200, 200), smc = small.getContext("2d");
+    smc.drawImage(img, src.sx, src.sy, src.sw, src.sh, 0, 0, 200, 200);
+    var d = smc.getImageData(0, 0, 200, 200).data, s = 0;
+    for (var i = 0; i < d.length; i += 4) s += sat(d[i], d[i + 1], d[i + 2]);
+    if (s / (d.length / 4) < MIN_SATURATION) throw unsuitable("black and white");
+
+    // The median colour of the edges the bars will touch
+    var r = src.sw / src.sh, R = W / H;
+    var boxes = r > R ? [[0, 0, 200, 4], [0, 196, 200, 4]] : [[0, 0, 4, 200], [196, 0, 4, 200]];
+    var ch = [[], [], []];
+    boxes.forEach(function (bx) {
+      var e = smc.getImageData(bx[0], bx[1], bx[2], bx[3]).data;
+      for (var j = 0; j < e.length; j += 4) { ch[0].push(e[j]); ch[1].push(e[j + 1]); ch[2].push(e[j + 2]); }
+    });
+    var color = ch.map(median);
+
+    var loss = 1 - Math.min(r, R) / Math.max(r, R);
+    if (loss < NEAR_FULL || !SURROUND_STYLES[surround]) surround = "solid";
+    var frame = canvas(W, H);
+    SURROUND_STYLES[surround](frame.getContext("2d"), src, color);
+    return { frame: frame, fill: surround, tones: tones(frame), source_size: [w0, h0] };
+  }
+
+  function toURL(frame) {
+    return new Promise(function (resolve) {
+      frame.toBlob(function (blob) { resolve(URL.createObjectURL(blob)); }, "image/jpeg", 0.92);
+    });
+  }
+
+  // --- Preparing and changing artworks ------------------------------------------
+
+  var status = "starting";       // what the TV is doing, for the waiting screen
+  var current = null;            // {info, image, changed_at, ...} on screen
+  var next = null;               // the prepared next one
+  var preparing = null;          // promise of the preparation under way
+  var problem = null;            // the last network failure, if every try failed
+  var active = false;            // main.js switches this mode on and off
+
+  function fits(item) {
+    return item.surround === settings.surround &&
+      (COLLECTIONS[settings.collection] || POOLS).indexOf(item.pool) >= 0 &&
+      !(settings.religious === "hide" && item.religious);
+  }
+
+  // Fetch and compose a work; info given means that work, else a random one
+  async function prepareOne(info) {
+    if (!info) {
+      info = await lookup(await pick());
+      if (settings.religious === "hide" && info.religious) throw unsuitable("religious subject");
+      if ((current && current.name === info.name) || (next && next.name === info.name)) {
+        throw unsuitable("already showing");
+      }
+    }
+    status = "preparing " + info.caption;
+    var surround = settings.surround;
+    var img = await loadImg(info.url);
+    var layout = await compose(img, surround, !!PORTRAIT_POOLS[info.pool]);
+    var image = await toURL(layout.frame);
+    return Object.assign({}, info, {
+      image: image, fill: layout.fill, tones: layout.tones, source_size: layout.source_size,
+      surround: surround
+    });
+  }
+
+  async function prepare() {
+    var lastNetwork = null;
+    for (var attempt = 0; attempt < TRIES; attempt++) {
+      if (attempt) await sleep(1000);
+      status = "looking for an artwork (try " + (attempt + 1) + ")";
+      try {
+        var item = await prepareOne();
+        problem = null;
+        return item;
+      } catch (e) {
+        if (e.unsuitable) { console.info("skipped: " + e.message); continue; }
+        console.warn("fetch failed", e);
+        if (e.network || /replied|didn't load/.test(e.message)) lastNetwork = e;
+        // Several network failures in a row: the TV is probably offline
+        if (e.network && attempt >= 2) break;
+      }
+    }
+    problem = lastNetwork ? lastNetwork.message : "no suitable artwork found";
+    return null;
+  }
+
+  function release(item) {
+    if (item && item.image) URL.revokeObjectURL(item.image);
+  }
+
+  // Keep one artwork on screen and the next one ready
+  function work() {
+    if (preparing || !active) return preparing;
+    if (current && next) return null;
+    preparing = (async function () {
+      var item = null;
+      if (!current) {
+        // After a restart, show the artwork that was on screen again
+        var saved = load("current", null);
+        if (saved && saved.url) {
+          status = "loading the artwork";
+          try { item = await prepareOne(saved); item.changed_at = saved.changed_at; } catch (e) {
+            console.warn("couldn't reload the last artwork", e);
+          }
+        }
+      }
+      if (!item) item = await prepare();
+      if (item && !fits(item) && current) {
+        release(item);   // settings changed meanwhile
+        item = null;
+      }
+      if (item) {
+        if (!current) {
+          if (!item.changed_at) item.changed_at = Date.now() / 1000;
+          setCurrent(item);
+        } else {
+          next = item;
+        }
+      }
+      status = item ? "idle" : "waiting";
+      preparing = null;
+      if (item && api.onChange) api.onChange();
+      // Prepare the next one too
+      if (item && !next) setTimeout(work, 2000);
+      else if (!item) setTimeout(work, 10 * 60000);
+    })();
+    return preparing;
+  }
+
+  function setCurrent(item) {
+    if (current && current !== item) release(current);
+    current = item;
+    var keep = {};
+    ["name", "pool", "url", "title", "artist", "date", "caption", "religious", "changed_at"]
+      .forEach(function (k) { keep[k] = item[k]; });
+    save("current", keep);
+  }
+
+  function nextChange(now) {
+    var step = settings.interval_minutes * 60;
+    var t = new Date(now * 1000);
+    var midnight = new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime() / 1000;
+    return midnight + (Math.floor((now - midnight) / step) + 1) * step;
+  }
+
+  function advance() {
+    if (next) {
+      next.changed_at = Date.now() / 1000;
+      setCurrent(next);
+      next = null;
+      work();
+      return true;
+    }
+    return false;
+  }
+
+  function describe(item) {
+    var now = Date.now() / 1000;
+    var keys = ["name", "pool", "title", "artist", "date", "caption", "image", "fill", "tones",
+                "source_size", "changed_at"];
+    var out = {};
+    keys.forEach(function (k) { out[k] = item[k]; });
+    out.next_change = nextChange(now);
+    out.server_time = now;
+    return out;
+  }
+
+  function fail(statusCode, message) {
+    var e = new Error(message);
+    e.status = statusCode;
+    e.data = { status: message };
+    return e;
+  }
+
+  function waiting() {
+    if (problem && !preparing) return fail(0, problem);
+    return fail(503, status);
+  }
+
+  function getSettings() {
+    return Object.assign({}, settings, { intervals: INTERVALS, surrounds: SURROUNDS,
+                                         collections: Object.keys(COLLECTIONS) });
+  }
+
+  function updateSettings(body) {
+    var clean = {};
+    if (INTERVALS.indexOf(Number(body.interval_minutes)) >= 0) clean.interval_minutes = Number(body.interval_minutes);
+    if (SURROUNDS.indexOf(body.surround) >= 0) clean.surround = body.surround;
+    if (COLLECTIONS[body.collection]) clean.collection = body.collection;
+    if (body.religious === "show" || body.religious === "hide") clean.religious = body.religious;
+    Object.assign(settings, clean);
+    save("settings", settings);
+    // The prepared next one may no longer fit
+    if (next && !fits(next)) {
+      release(next);
+      next = null;
+    }
+    problem = null;
+    work();
+    return getSettings();
+  }
+
+  var api = {
+    onChange: null,
+    activate: function (on) {
+      active = on;
+      if (on) work();
+    },
+    request: function (method, path, body) {
+      if (path === "/api/settings") {
+        return Promise.resolve(method === "POST" ? updateSettings(body || {}) : getSettings());
+      }
+      if (path === "/api/next" && method === "POST") {
+        if (advance()) return Promise.resolve(describe(current));
+        work();
+        return Promise.reject(waiting());
+      }
+      if (path === "/api/current") {
+        if (current && Date.now() / 1000 >= nextChange(current.changed_at)) advance();
+        work();
+        if (current) return Promise.resolve(describe(current));
+        return Promise.reject(waiting());
+      }
+      return Promise.reject(fail(404, "not found"));
+    }
+  };
+  return api;
+})();

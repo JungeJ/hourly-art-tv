@@ -1,0 +1,393 @@
+"""Public-domain artwork from the Met, the Rijksmuseum, the Cleveland
+Museum of Art and the Van Gogh Museum.
+
+The Met and Rijksmuseum pools are a port of the selection logic in
+ErwinJunge/hourly-art (bin/hourly-art): the same four pools, the same
+nudity and shunga filters, and the same spacing of requests (about a second
+apart; bursts to the Met get an IP blocked for a while).
+
+Cleveland releases its public-domain images as CC0. The Van Gogh Museum has
+no API: its works are read from the website's own collection search, and
+its images may be used for free for non-commercial purposes, such as a
+private art screen.
+"""
+import html
+import json
+import logging
+import random
+import re
+import time
+import urllib.parse
+import urllib.request
+
+log = logging.getLogger("sources")
+
+MET_API = "https://collectionapi.metmuseum.org/public/collection/v1"
+# The v1.1 search pages its results (limit/offset); v1 does not
+MET_SEARCH = MET_API + ".1/search"
+RIJKS_SEARCH = "https://data.rijksmuseum.nl/search/collection"
+AAT_ENGLISH = "http://vocab.getty.edu/aat/300388277"
+USER_AGENT = "hourly-art-tv/1.0 (personal art display)"
+
+POOLS = ("paintings", "japanese", "european", "rijks", "cleveland", "vangogh")
+# The pools of the original; a build without one of these counts as failed.
+# The others are extras: if their site is down, the rest still works
+REQUIRED_POOLS = ("paintings", "japanese", "european", "rijks")
+# Works that may be portrait-format (shown on a mat instead of skipped)
+PORTRAIT_POOLS = ("vangogh",)
+
+CLEVELAND_API = "https://openaccess-api.clevelandart.org/api/artworks/"
+VGM = "https://www.vangoghmuseum.nl"
+# Ask for at most 4400px: plenty for 4K, and under the image server's
+# 20-megapixel limit
+VGM_IMAGE = "https://iiif.micr.io/{}/full/!4400,4400/0/default.jpg"
+
+JAPANESE_ARTISTS = ["Hokusai", "Hiroshige", "Kiyonaga", "Harunobu", "Kuniyoshi", "Kiyochika"]
+EUROPEAN_ARTISTS = ["Dürer", "Rembrandt", "Piranesi", "Goya", "Whistler", "Canaletto"]
+# The Met's Asian Art department has a lot of shunga, and its tags don't
+# reliably mark it, so prints matching these searches are left out
+JAPANESE_EXCLUDE = ["shunga", "erotic", "erotica", "lovers", "couple", "embrace",
+                    "making love", "pillow", "nude"]
+JAPANESE_TITLE_EXCLUDE = re.compile(r"embrac|lover|erotic|shunga|making love|couple|pillow", re.I)
+MET_TITLE_EXCLUDE = re.compile(r"\bnudes?\b|naked", re.I)
+# Rijksmuseum paintings whose descriptions mention nudity are left out, and
+# at pick time so are ones with these words in the title or these Iconclass
+# subjects: the nude figure (31AA, 31AB) and classical mythology and history
+# (92-98), where most of the collection's nudes are
+RIJKS_EXCLUDE = ["naakt", "naakte", "nude", "naked", "bloot"]
+RIJKS_TITLE_EXCLUDE = re.compile(
+    r"naakt|\bnudes?\b|naked|venus|dana[eë]|bath?sh?eba|susanna|leda|cleopatra|"
+    r"lucretia|nymph|nimf|bathers|baders|adam (and|en) eva?", re.I)
+RIJKS_ICONCLASS_EXCLUDE = re.compile(r"iconclass\.org/(31A[AB]|9[2-8])")
+
+# Religious subjects, for the "Religious scenes: Hide" setting. Like the
+# nudity filters these work from keywords and subject codes, so they are
+# not airtight.
+# Rijksmuseum: Iconclass 11 (Christian religion) and 7 (the Bible)
+RIJKS_ICONCLASS_RELIGIOUS = re.compile(r"iconclass\.org/(11|7)")
+# Met: its subject tags
+MET_TAG_RELIGIOUS = re.compile(
+    r"christ|jesus|virgin|madonna|saint|apostle|holy family|bibl|angel|annunciation|"
+    r"nativity|adoration|lamentation|piet[aà]|crucifi|prophet|resurrection|"
+    r"buddh|bodhisattva|deit(y|ies)|\bgod\b|religio", re.I)
+# Both: titles (English, plus Dutch for the Rijksmuseum). "Saint", "St." and
+# "church" are left out: they also name places (St. Mark's Square, church
+# interiors), and the subject tags already catch pictures of saints
+RELIGIOUS_TITLE = re.compile(
+    r"\b(christ|jesus|virgin|madonna|magdalen\w*|holy|crucifi\w*|flight into egypt|"
+    r"apostles?|annunciation|nativity|resurrection|lamentation|piet[aà]|adoration|magi|"
+    r"baptism|evangelists?|prophets?|angels?|archangel|trinity|calvary|golgotha|"
+    r"entombment|deposition|ascension|assumption|last supper|prodigal son|abraham|isaac|"
+    r"moses|judith|samson|tobias|tobit|jonah|lazarus|john the baptist|pope|bishop|"
+    r"monks?|nuns?|heilige|christus|kruisiging|aanbidding|bewening|graflegging|"
+    r"apostel\w*|engel\w*|bijbel\w*|vlucht naar egypte)\b", re.I)
+
+
+class Unsuitable(Exception):
+    """The work can't be used (not public domain, filtered out, no image)."""
+
+
+# --- HTTP -------------------------------------------------------------------
+
+def http_get(url, headers=None, timeout=60):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
+    with urllib.request.urlopen(req, timeout=timeout) as res:
+        return res.read()
+
+
+def get_json(url, headers=None, timeout=60):
+    # A 200 with an HTML challenge page or truncated JSON is a failure
+    return json.loads(http_get(url, headers, timeout))
+
+
+def download(url, path, timeout=180):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as res, open(path, "wb") as f:
+        while chunk := res.read(1 << 20):
+            f.write(chunk)
+
+
+# --- Building the pools -----------------------------------------------------
+
+def met_search_ids(**params):
+    """Every object ID a Met search finds, 500 a page (the API stops at 10000)."""
+    off = 0
+    while True:
+        q = urllib.parse.urlencode({**params, "limit": 500, "offset": off})
+        res = get_json(f"{MET_SEARCH}?{q}")
+        total = res.get("total")
+        if not isinstance(total, int):
+            raise ValueError("unexpected Met search reply")
+        yield from res.get("objectIDs") or []
+        off += 500
+        time.sleep(1)
+        if off >= total or off >= 10000:
+            return
+
+
+def met_search_artist(pool, dept, artist):
+    return [(pool, str(i), artist) for i in met_search_ids(
+        q=artist, departmentId=dept, artistOrCulture="true",
+        isPublicDomain="true", hasImages="true")]
+
+
+def rijks_search(url):
+    """Every Rijksmuseum object ID a search URL finds; 100 a page, linked."""
+    while url:
+        res = get_json(url)
+        items = res.get("orderedItems")
+        if not isinstance(items, list):
+            raise ValueError("unexpected Rijksmuseum search reply")
+        for item in items:
+            yield item["id"].rsplit("/", 1)[-1]
+        url = (res.get("next") or {}).get("id")
+        time.sleep(1)
+
+
+def build_pools():
+    """Return [(pool, id, artist)] for all four pools; raises on any failure."""
+    rows = []
+    log.info("building pools: Met European paintings")
+    ids = get_json(f"{MET_API}/objects?departmentIds=11")["objectIDs"]
+    rows += [("paintings", str(i), "") for i in ids]
+    time.sleep(1)
+
+    log.info("building pools: Met Japanese prints")
+    excluded = set()
+    for term in JAPANESE_EXCLUDE:
+        excluded.update(str(i) for i in met_search_ids(q=term, departmentId=6))
+    for a in JAPANESE_ARTISTS:
+        rows += [r for r in met_search_artist("japanese", 6, a) if r[1] not in excluded]
+
+    log.info("building pools: Met European prints")
+    for a in EUROPEAN_ARTISTS:
+        rows += met_search_artist("european", 9, a)
+
+    log.info("building pools: Rijksmuseum paintings")
+    excluded = set()
+    for term in RIJKS_EXCLUDE:
+        excluded.update(rijks_search(f"{RIJKS_SEARCH}?type=painting&description={term}"))
+    rows += [("rijks", i, "") for i in rijks_search(f"{RIJKS_SEARCH}?type=painting&imageAvailable=true")
+             if i not in excluded]
+
+    rows += build_extras(EXTRA_BUILDERS)
+
+    # A build missing a whole pool (say, an empty reply) counts as failed
+    missing = set(REQUIRED_POOLS) - {r[0] for r in rows}
+    if missing:
+        raise ValueError(f"pools missing after build: {', '.join(sorted(missing))}")
+    # Keep one row per work: an artist search can match the same work twice
+    return list(dict.fromkeys(rows))
+
+
+def cleveland_ids():
+    """Every CC0 painting with an image at the Cleveland Museum of Art."""
+    skip = 0
+    while True:
+        q = urllib.parse.urlencode({"type": "Painting", "cc0": 1, "has_image": 1,
+                                    "fields": "id", "limit": 1000, "skip": skip})
+        res = get_json(f"{CLEVELAND_API}?{q}", timeout=120)
+        data = res.get("data")
+        if not isinstance(data, list):
+            raise ValueError("unexpected Cleveland reply")
+        yield from (str(a["id"]) for a in data)
+        skip += 1000
+        time.sleep(1)
+        if not data or skip >= res["info"]["total"]:
+            return
+
+
+def vangogh_ids():
+    """Every painting by Vincent van Gogh in the Van Gogh Museum's collection."""
+    start = 0
+    while True:
+        q = urllib.parse.urlencode({"q": "", "Type": "painting", "Artist": "Vincent van Gogh",
+                                    "from": start})
+        res = get_json(f"{VGM}/en/collection/search?{q}")
+        found = list(dict.fromkeys(re.findall(r'href="/en/collection/([A-Za-z0-9]+)"',
+                                              res.get("resultsHtml") or "")))
+        yield from found
+        start += 24
+        time.sleep(1)
+        if not found or not res.get("hasMoreResults"):
+            return
+
+
+EXTRA_BUILDERS = {"cleveland": cleveland_ids, "vangogh": vangogh_ids}
+
+
+def build_extras(pools):
+    """Rows for the extra pools named; one whose site fails is left out."""
+    rows = []
+    for pool in pools:
+        log.info("building pools: %s", pool)
+        try:
+            ids = list(EXTRA_BUILDERS[pool]())
+            if not ids:
+                raise ValueError("no works found")
+            rows += [(pool, i, "") for i in ids]
+        except Exception as e:  # an extra source down doesn't stop the rest
+            log.warning("skipping %s for now: %s", pool, e)
+    return rows
+
+
+# --- Looking up one work ----------------------------------------------------
+
+def make_caption(title, artist, date):
+    artist = artist or "unknown"
+    return f"{title} — {artist}" + (f" ({date})" if date else "")
+
+
+def met_object(pool, oid, artist):
+    """Return (image url, title, artist, date, religious) for a Met work, or raise Unsuitable."""
+    obj = get_json(f"{MET_API}/objects/{oid}", timeout=30)
+    if not obj.get("isPublicDomain") or not obj.get("primaryImage"):
+        raise Unsuitable("not public domain or no image")
+    # The search matches loosely, so check the artist
+    if artist and artist not in (obj.get("artistDisplayName") or ""):
+        raise Unsuitable("artist mismatch")
+    title = obj.get("title") or ""
+    if any("Nude" in (t.get("term") or "") for t in obj.get("tags") or []) \
+            or MET_TITLE_EXCLUDE.search(title):
+        raise Unsuitable("nude")
+    if pool == "japanese" and JAPANESE_TITLE_EXCLUDE.search(title):
+        raise Unsuitable("possible shunga")
+    religious = bool(RELIGIOUS_TITLE.search(title)) or any(
+        MET_TAG_RELIGIOUS.search(t.get("term") or "") for t in obj.get("tags") or [])
+    return (obj["primaryImage"], title, obj.get("artistDisplayName") or "",
+            obj.get("objectDate") or "", religious)
+
+
+def _english(items):
+    """The English text of a list of Linked Art statements, else the first."""
+    items = [i for i in items if isinstance(i, dict)]
+    eng = [i for i in items if any(l.get("id") == AAT_ENGLISH for l in i.get("language") or [])]
+    return ((eng + items)[:1] or [{}])[0].get("content") or ""
+
+
+def rijks_object(oid):
+    """Return (image url, title, artist, date, religious) for a Rijksmuseum work, or raise Unsuitable."""
+    ld = {"Accept": "application/ld+json"}
+    obj = get_json(f"https://id.rijksmuseum.nl/{oid}", ld, timeout=30)
+    # Only images marked public domain (Public Domain Mark or CC0)
+    url = None
+    for subj in obj.get("subject_of") or []:
+        for dig in subj.get("digitally_carried_by") or []:
+            texts = [r.get("content") or "" for r in dig.get("referred_to_by") or []]
+            if any("creativecommons.org/publicdomain/" in t for t in texts):
+                url = next((a["id"] for a in dig.get("access_point") or []
+                            if "iiif" in (a.get("id") or "")), None)
+            if url:
+                break
+        if url:
+            break
+    if not url:
+        raise Unsuitable("no public-domain image")
+    produced = obj.get("produced_by") or {}
+    title = _english([i for i in obj.get("identified_by") or [] if i.get("type") == "Name"])
+    artist = _english(produced.get("referred_to_by") or [])
+    date = _english((produced.get("timespan") or {}).get("identified_by") or [])
+    if RIJKS_TITLE_EXCLUDE.search(title):
+        raise Unsuitable("nude by title")
+    # The Iconclass subjects are on the separate depicted-image record
+    religious = bool(RELIGIOUS_TITLE.search(title))
+    shows = (obj.get("shows") or [{}])[0].get("id")
+    if shows:
+        rec = get_json(shows, ld, timeout=30)
+        for t in rec.get("represents_instance_of_type") or []:
+            for eq in t.get("equivalent") or []:
+                code = eq.get("id") or ""
+                if RIJKS_ICONCLASS_EXCLUDE.search(code):
+                    raise Unsuitable("excluded subject")
+                if RIJKS_ICONCLASS_RELIGIOUS.search(code):
+                    religious = True
+    # Ask the IIIF server for at most 7680px: plenty for 4K, and spares the
+    # Pi from decoding 15000px originals
+    url = re.sub(r"/full/(max|full)/", "/full/!7680,7680/", url)
+    return url, title, artist, date, religious
+
+
+def pick(pools):
+    """Return a random (pool, id, artist) row.
+
+    First a pool, then, in pools built per artist (the prints), an artist,
+    then a work. Each artist gets an equal turn, so the 800 Dürers don't
+    crowd out the 19 Canalettos.
+    """
+    pool = random.choice(sorted({r[0] for r in pools}))
+    rows = [r for r in pools if r[0] == pool]
+    artists = sorted({r[2] for r in rows if r[2]})
+    if artists:
+        artist = random.choice(artists)
+        rows = [r for r in rows if r[2] == artist]
+    return random.choice(rows)
+
+
+NUDE_TEXT = re.compile(r"\bnudes?\b|naked|naakt", re.I)
+
+
+def _artist_name(desc):
+    """'Paul Gauguin (French, 1848–1903)' -> 'Paul Gauguin'."""
+    return re.sub(r"\s*\(.*$", "", desc or "").strip()
+
+
+def cleveland_object(oid):
+    """Return (image url, title, artist, date, religious) for a Cleveland work, or raise Unsuitable."""
+    obj = get_json(f"{CLEVELAND_API}{oid}", timeout=30).get("data") or {}
+    if obj.get("share_license_status") != "CC0":
+        raise Unsuitable("not CC0")
+    # The 'print' JPEG is 3400px on its long side; the 'full' TIFFs are up
+    # to 500 MB, far more than 4K needs
+    url = (((obj.get("images") or {}).get("print") or {}).get("url"))
+    if not url:
+        raise Unsuitable("no image")
+    title = obj.get("title") or ""
+    text = " ".join(filter(None, [title, obj.get("description"), obj.get("did_you_know")]))
+    if MET_TITLE_EXCLUDE.search(title) or RIJKS_TITLE_EXCLUDE.search(title) or NUDE_TEXT.search(text):
+        raise Unsuitable("nude")
+    creators = obj.get("creators") or [{}]
+    artist = _artist_name(creators[0].get("description"))
+    if not artist and obj.get("culture"):
+        # Unattributed works: 'China, Qing dynasty' and the like
+        artist = obj["culture"][0] if isinstance(obj["culture"], list) else str(obj["culture"])
+    return url, title, artist, obj.get("creation_date") or "", bool(RELIGIOUS_TITLE.search(title))
+
+
+def _meta(page, prop):
+    m = re.search(r'<meta (?:property|name)="%s" content="([^"]*)"' % re.escape(prop), page)
+    return html.unescape(m.group(1)) if m else ""
+
+
+def vangogh_object(oid):
+    """Return (image url, title, artist, date, religious) for a Van Gogh Museum work, or raise Unsuitable."""
+    page = http_get(f"{VGM}/en/collection/{oid}", timeout=30).decode("utf-8", "replace")
+    artist, _, title = _meta(page, "og:title").partition(" - ")
+    image = re.search(r"iiif\.micr\.io/([A-Za-z0-9]+)/", _meta(page, "og:image"))
+    if not title or not image:
+        raise Unsuitable("page without title or image")
+    # og:image:alt reads 'Vincent van Gogh, The Potato Eaters, 1885'
+    alt = _meta(page, "og:image:alt")
+    date = alt.rsplit(", ", 1)[1] if alt.count(", ") >= 2 else ""
+    if MET_TITLE_EXCLUDE.search(title) or RIJKS_TITLE_EXCLUDE.search(title):
+        raise Unsuitable("nude")
+    return VGM_IMAGE.format(image.group(1)), title, artist, date, bool(RELIGIOUS_TITLE.search(title))
+
+
+def lookup(row):
+    """Return a dict describing the work in row, or raise Unsuitable."""
+    pool, oid, artist = row
+    if pool == "rijks":
+        url, title, artist_name, date, religious = rijks_object(oid)
+        name = f"rijks-{oid}"
+    elif pool == "cleveland":
+        url, title, artist_name, date, religious = cleveland_object(oid)
+        name = f"cma-{oid}"
+    elif pool == "vangogh":
+        url, title, artist_name, date, religious = vangogh_object(oid)
+        name = f"vgm-{oid}"
+    else:
+        url, title, artist_name, date, religious = met_object(pool, oid, artist)
+        name = f"met-{oid}"
+    return {"name": name, "pool": pool, "url": url, "title": title,
+            "artist": artist_name, "date": date, "religious": religious,
+            "caption": make_caption(title, artist_name, date)}

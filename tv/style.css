@@ -1,0 +1,412 @@
+/* Hourly Art. The page is laid out for 1920x1080, the TV's web-app
+   resolution; the artwork itself is shown at 3840x2160 on the video plane
+   underneath. Written for the Chromium in Tizen 5.5: no inset, no flex gap,
+   no clamp(). Text stays inside Samsung's safe area (about 5% in). */
+
+@font-face {
+  font-family: "Cormorant";
+  src: url("fonts/CormorantGaramond.ttf") format("truetype");
+  font-weight: 300 700;
+  font-style: normal;
+}
+@font-face {
+  font-family: "Cormorant";
+  src: url("fonts/CormorantGaramond-Italic.ttf") format("truetype");
+  font-weight: 300 700;
+  font-style: italic;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("fonts/Inter.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+}
+
+:root {
+  --safe-x: 96px;
+  --safe-y: 64px;
+  --ease: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+html, body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  /* Transparent so the video plane shows through on the TV */
+  background: transparent;
+  font-family: "Inter", "SamsungOne", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  color: #fff;
+  cursor: none;
+  -webkit-font-smoothing: antialiased;
+}
+body.browser { background: #000; }
+
+#av-player {
+  position: absolute;
+  left: 0; top: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* --- Artwork stills (crossfade) ---------------------------------------------- */
+
+.still {
+  position: absolute;
+  top: 0; right: 0; bottom: 0; left: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  opacity: 0;
+  transition: opacity 2s var(--ease);
+}
+.still.shown { opacity: 1; }
+.still.front { z-index: 1; }
+
+/* --- Shared overlay behaviour ----------------------------------------------- */
+
+.overlay {
+  position: absolute;
+  z-index: 2;
+  opacity: 0;
+  transform: translateY(12px);
+  transition: opacity 1.2s var(--ease), transform 1.2s var(--ease);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 2px 18px rgba(0, 0, 0, 0.45);
+}
+.overlay.visible {
+  opacity: 1;
+  transform: none;
+}
+/* A soft, borderless pool of shade behind the text, so it reads on any
+   artwork without a box */
+.overlay::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+}
+
+/* Over a light, calm area (a pale mat, paper) the text turns dark, like a
+   label on a museum wall; over a dark, calm area the shade almost goes */
+.overlay.tone-light {
+  color: #1f1b17;
+  text-shadow: none;
+}
+.overlay.tone-light::before { display: none; }
+.overlay.tone-dim::before { opacity: 0.45; }
+#label.tone-light #label-meta { color: rgba(31, 27, 23, 0.82); }
+#label.tone-light #label-source { color: rgba(31, 27, 23, 0.6); }
+#label.tone-light .label-rule { background: rgba(31, 27, 23, 0.4); }
+#clock.tone-light #clock-date { color: rgba(31, 27, 23, 0.65); }
+
+/* --- Museum label ----------------------------------------------------------- */
+
+#label {
+  left: var(--safe-x);
+  bottom: var(--safe-y);
+  max-width: 1000px;
+}
+#label::before {
+  left: -170px;
+  bottom: -120px;
+  width: 1050px;
+  height: 400px;
+  /* closest-side: the shade fades to nothing exactly at the box's edges */
+  background: radial-gradient(closest-side, rgba(0, 0, 0, 0.6) 0%, rgba(0, 0, 0, 0.4) 45%, rgba(0, 0, 0, 0.14) 78%, rgba(0, 0, 0, 0) 100%);
+}
+#label-title {
+  font-family: "Cormorant", Georgia, "Times New Roman", serif;
+  font-style: italic;
+  font-weight: 500;
+  font-size: 46px;
+  line-height: 1.08;
+  letter-spacing: 0.005em;
+  /* Two lines at most, then an ellipsis */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.label-rule {
+  width: 44px;
+  height: 1px;
+  margin: 16px 0 14px;
+  background: rgba(255, 255, 255, 0.55);
+}
+#label-meta {
+  font-size: 21px;
+  font-weight: 400;
+  letter-spacing: 0.01em;
+  color: rgba(255, 255, 255, 0.9);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#label-source {
+  margin-top: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+/* --- Clock ------------------------------------------------------------------ */
+
+#clock {
+  right: var(--safe-x);
+  bottom: var(--safe-y);
+  text-align: right;
+}
+#clock::before {
+  right: -130px;
+  bottom: -110px;
+  width: 560px;
+  height: 330px;
+  background: radial-gradient(closest-side, rgba(0, 0, 0, 0.42) 0%, rgba(0, 0, 0, 0.26) 45%, rgba(0, 0, 0, 0.08) 78%, rgba(0, 0, 0, 0) 100%);
+}
+#clock-time {
+  font-size: 92px;
+  font-weight: 200;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-feature-settings: "tnum" 1;
+}
+#clock-date {
+  margin-top: 10px;
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.82);
+}
+
+/* --- Splash: first start and connection problems ----------------------------- */
+
+#splash {
+  position: absolute;
+  top: 0; right: 0; bottom: 0; left: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(ellipse at 50% 45%, #1d1a17 0%, #0c0b0a 70%);
+  transition: opacity 1.6s var(--ease);
+}
+#splash.gone {
+  opacity: 0;
+  pointer-events: none;
+}
+.splash-inner {
+  text-align: center;
+  max-width: 1100px;
+}
+.splash-title {
+  font-family: "Cormorant", Georgia, serif;
+  font-style: italic;
+  font-weight: 400;
+  font-size: 84px;
+  letter-spacing: 0.01em;
+  color: #f1ebe1;
+}
+/* A thin line with a light travelling along it: calm "working" feedback */
+.splash-rule {
+  position: relative;
+  width: 220px;
+  height: 1px;
+  margin: 30px auto 34px;
+  background: rgba(241, 235, 225, 0.18);
+  overflow: hidden;
+}
+.splash-rule span {
+  position: absolute;
+  top: 0;
+  left: -80px;
+  width: 80px;
+  height: 1px;
+  background: linear-gradient(90deg, rgba(241, 235, 225, 0), rgba(241, 235, 225, 0.9), rgba(241, 235, 225, 0));
+  animation: travel 2.4s var(--ease) infinite;
+}
+#splash.error .splash-rule span { animation: none; display: none; }
+#splash.error .splash-rule { background: rgba(214, 140, 110, 0.6); }
+@keyframes travel {
+  from { transform: translateX(0); }
+  to { transform: translateX(300px); }
+}
+#splash-message {
+  font-size: 28px;
+  font-weight: 400;
+  color: rgba(241, 235, 225, 0.92);
+}
+#splash-detail {
+  margin-top: 12px;
+  font-size: 20px;
+  font-weight: 300;
+  line-height: 1.5;
+  color: rgba(241, 235, 225, 0.55);
+}
+#splash-hint {
+  margin-top: 40px;
+  font-size: 17px;
+  color: rgba(241, 235, 225, 0.5);
+}
+
+/* --- Key caps (hint, settings footer) --------------------------------------- */
+
+.key {
+  display: inline-block;
+  min-width: 34px;
+  padding: 3px 9px;
+  margin: 0 10px 0 0;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 7px;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 22px;
+  text-align: center;
+  color: #fff;
+}
+.key + .key { margin-left: -4px; }
+.sep {
+  display: inline-block;
+  width: 1px;
+  height: 18px;
+  margin: 0 18px;
+  vertical-align: middle;
+  background: rgba(255, 255, 255, 0.25);
+}
+
+/* --- Remote hint ------------------------------------------------------------- */
+
+#hint {
+  position: absolute;
+  z-index: 4;
+  left: 50%;
+  top: var(--safe-y);
+  padding: 14px 26px;
+  border-radius: 40px;
+  background: rgba(14, 13, 12, 0.78);
+  font-size: 18px;
+  color: rgba(255, 255, 255, 0.85);
+  white-space: nowrap;
+  opacity: 0;
+  transform: translate(-50%, -10px);
+  transition: opacity 0.8s var(--ease), transform 0.8s var(--ease);
+}
+#hint.visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* --- Settings panel ---------------------------------------------------------- */
+
+#settings {
+  position: absolute;
+  z-index: 6;
+  top: 0; right: 0; bottom: 0;
+  width: 640px;
+  box-sizing: border-box;
+  padding: 56px 64px 44px;
+  background: #141312;
+  box-shadow: none;
+  transform: translateX(100%);
+  transition: transform 0.5s var(--ease), box-shadow 0.5s var(--ease);
+  display: flex;
+  flex-direction: column;
+}
+#settings.open {
+  transform: none;
+  box-shadow: -30px 0 80px rgba(0, 0, 0, 0.45);
+}
+.settings-title {
+  font-family: "Cormorant", Georgia, serif;
+  font-style: italic;
+  font-weight: 500;
+  font-size: 50px;
+  margin-bottom: 22px;
+  color: #f1ebe1;
+}
+.settings-rows { flex: 1; }
+.row {
+  position: relative;
+  padding: 12px 24px 12px 28px;
+  margin: 0 -24px 4px -28px;
+  border-radius: 12px;
+  transition: background 0.25s var(--ease);
+}
+.row::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 12px; bottom: 12px;
+  width: 3px;
+  border-radius: 2px;
+  background: #e8c98f;
+  opacity: 0;
+  transition: opacity 0.25s var(--ease);
+}
+.row.focused { background: rgba(255, 255, 255, 0.07); }
+.row.focused::before { opacity: 1; }
+.row-name {
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.55);
+}
+.row-value {
+  margin-top: 6px;
+  font-size: 28px;
+  font-weight: 300;
+  color: #fff;
+}
+.row-value .arrow {
+  display: inline-block;
+  width: 26px;
+  color: rgba(232, 201, 143, 0);
+  transition: color 0.25s var(--ease);
+}
+.row-value .arrow:last-child { text-align: right; }
+.row.focused .row-value .arrow { color: rgba(232, 201, 143, 0.9); }
+.row-value .value { display: inline-block; min-width: 260px; }
+.row-note {
+  margin-top: 6px;
+  font-size: 15px;
+  color: rgba(255, 255, 255, 0.4);
+  display: none;
+}
+.row.focused .row-note { display: block; }
+/* Without the Pi there is no address to set */
+#settings.tv-mode .row[data-key="helper"] { display: none; }
+#helper-input {
+  margin-top: 10px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.3);
+  font: 300 26px "Inter", sans-serif;
+  color: #fff;
+  outline: none;
+}
+#helper-input:focus { border-color: #e8c98f; }
+#settings-status {
+  margin: 14px 0 20px;
+  font-size: 17px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.55);
+}
+#settings-status .dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 10px;
+  border-radius: 50%;
+  background: #8fbf8a;
+}
+#settings-status.problem .dot { background: #d68c6e; }
+.settings-footer {
+  white-space: nowrap;
+  font-size: 16px;
+  color: rgba(255, 255, 255, 0.6);
+}

@@ -1,0 +1,5 @@
+# Keep Unix line endings: the helper runs on Linux (the Raspberry Pi)
+* text=auto eol=lf
+*.png binary
+*.ttf binary
+*.jpg binary

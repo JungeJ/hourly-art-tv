@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Hourly Art</title>
+  <link rel="stylesheet" href="style.css">
+  <!-- Samsung's TV APIs (AVPlay, screensaver); missing in a browser, which
+       then shows the 4K frame as an image instead -->
+  <script src="$WEBAPIS/webapis/webapis.js"></script>
+</head>
+<body>
+  <!-- On the TV the artwork plays on the 4K video plane behind this page -->
+  <object id="av-player" type="application/avplayer"></object>
+  <!-- Stills crossfade between artworks; in a browser they are the artwork -->
+  <img id="still-a" class="still" alt="">
+  <img id="still-b" class="still" alt="">
+
+  <!-- Museum label, bottom left -->
+  <div id="label" class="overlay">
+    <div id="label-title"></div>
+    <div class="label-rule"></div>
+    <div id="label-meta"></div>
+    <div id="label-source"></div>
+  </div>
+
+  <!-- Clock, bottom right -->
+  <div id="clock" class="overlay">
+    <div id="clock-time"></div>
+    <div id="clock-date"></div>
+  </div>
+
+  <!-- First start, and when the helper can't be reached -->
+  <div id="splash">
+    <div class="splash-inner">
+      <div class="splash-title">Hourly Art</div>
+      <div class="splash-rule"><span></span></div>
+      <div id="splash-message">Connecting…</div>
+      <div id="splash-detail"></div>
+      <div id="splash-hint"></div>
+    </div>
+  </div>
+
+  <!-- Remote hint, shown on first start -->
+  <div id="hint">
+    <span class="key">OK</span>label
+    <span class="sep"></span>
+    <span class="key">▶</span>next artwork
+    <span class="sep"></span>
+    <span class="key">▲</span>settings
+  </div>
+
+  <!-- Settings panel -->
+  <div id="settings" aria-hidden="true">
+    <div class="settings-title">Settings</div>
+    <div class="settings-rows">
+      <div class="row" data-key="mode">
+        <div class="row-name">Artwork from</div>
+        <div class="row-value"><span class="arrow">‹</span><span class="value"></span><span class="arrow">›</span></div>
+      </div>
+      <div class="row" data-key="collection">
+        <div class="row-name">Collection</div>
+        <div class="row-value"><span class="arrow">‹</span><span class="value"></span><span class="arrow">›</span></div>
+        <div class="row-note">Applies from the next artwork</div>
+      </div>
+      <div class="row" data-key="religious">
+        <div class="row-name">Religious scenes</div>
+        <div class="row-value"><span class="arrow">‹</span><span class="value"></span><span class="arrow">›</span></div>
+        <div class="row-note">Applies from the next artwork</div>
+      </div>
+      <div class="row" data-key="label">
+        <div class="row-name">Artwork label</div>
+        <div class="row-value"><span class="arrow">‹</span><span class="value"></span><span class="arrow">›</span></div>
+      </div>
+      <div class="row" data-key="clock">
+        <div class="row-name">Clock</div>
+        <div class="row-value"><span class="arrow">‹</span><span class="value"></span><span class="arrow">›</span></div>
+      </div>
+      <div class="row" data-key="interval">
+        <div class="row-name">New artwork every</div>
+        <div class="row-value"><span class="arrow">‹</span><span class="value"></span><span class="arrow">›</span></div>
+      </div>
+      <div class="row" data-key="surround">
+        <div class="row-name">Around the artwork</div>
+        <div class="row-value"><span class="arrow">‹</span><span class="value"></span><span class="arrow">›</span></div>
+        <div class="row-note">Applies from the next artwork</div>
+      </div>
+      <div class="row" data-key="helper">
+        <div class="row-name">Raspberry Pi address</div>
+        <input id="helper-input" type="text" spellcheck="false" autocomplete="off">
+        <div class="row-note">Press OK to edit</div>
+      </div>
+    </div>
+    <div id="settings-status"></div>
+    <div class="settings-footer">
+      <span class="key">▲</span><span class="key">▼</span>choose
+      <span class="sep"></span>
+      <span class="key">◀</span><span class="key">▶</span>change
+      <span class="sep"></span>
+      <span class="key">↩</span>close
+    </div>
+  </div>
+
+  <script src="local.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>
