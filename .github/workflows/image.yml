@@ -47,6 +47,18 @@ jobs:
           for f in "" main.js local.js nga.js posters.js style.css icon.png fonts/Inter.ttf; do
             curl -fs -o /dev/null "localhost:8095/$f" || { echo "missing: /$f"; exit 1; }
           done
+      - name: The license notices and source list are included
+        run: |
+          docker run --rm helper:test sh -ec '
+            cd /app
+            ls LICENSE LICENSE-hourly-art THIRD-PARTY-NOTICES.md tv/fonts/OFL-*.txt
+            ls /usr/share/doc/ffmpeg/copyright /usr/share/doc/libx265-*/copyright
+            ls /usr/local/lib/python3.12/LICENSE.txt
+            find /usr/local/lib/python3.12/site-packages -ipath "*pillow*dist-info*licen*" -type f | grep .
+            grep "^ffmpeg " SOURCES.txt
+            grep "^x265 " SOURCES.txt
+            wc -l SOURCES.txt
+            ffmpeg -hide_banner -L'
       - if: failure()
         run: docker logs helper
 
@@ -68,6 +80,8 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
         uses: docker/metadata-action@v6
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
@@ -76,7 +90,12 @@ jobs:
             type=raw,value=latest
           labels: |
             org.opencontainers.image.title=Hourly Art helper
-            org.opencontainers.image.licenses=PolyForm-Noncommercial-1.0.0
+            org.opencontainers.image.licenses=PolyForm-Noncommercial-1.0.0 AND MIT AND OFL-1.1 AND GPL-2.0-or-later
+            org.opencontainers.image.description=4K helper for Hourly Art on Samsung TVs. Includes FFmpeg and x265 (GPL); licenses and source code are listed in THIRD-PARTY-NOTICES.md
+          annotations: |
+            org.opencontainers.image.title=Hourly Art helper
+            org.opencontainers.image.licenses=PolyForm-Noncommercial-1.0.0 AND MIT AND OFL-1.1 AND GPL-2.0-or-later
+            org.opencontainers.image.description=4K helper for Hourly Art on Samsung TVs. Includes FFmpeg and x265 (GPL); licenses and source code are listed in THIRD-PARTY-NOTICES.md
       - uses: docker/build-push-action@v7
         with:
           context: .

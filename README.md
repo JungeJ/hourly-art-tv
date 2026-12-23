@@ -434,6 +434,9 @@ this limit it isn't "open source" in the strict sense.
   built with [Claude Code](https://claude.com/claude-code).
 - **Fonts:** [Cormorant Garamond](tv/fonts/OFL-Cormorant.txt) and
   [Inter](tv/fonts/OFL-Inter.txt), SIL Open Font License.
+- **Ready-made helper image:** also contains FFmpeg and x265 (GPL), Debian,
+  Python and Pillow, each under its own license. See the
+  [third-party notices](THIRD-PARTY-NOTICES.md) for the licenses and source code.
 
 **These licenses don't cover the artworks.** They are downloaded from the
 museums, under the museums' own terms:
