@@ -183,6 +183,18 @@ body.browser { background: #000; }
 
 /* --- Splash: first start and connection problems ----------------------------- */
 
+/* TV apps can't set the backlight, so a warm black over everything softens the
+   picture; it also dims the 4K video, which lies behind the page */
+#shade {
+  position: absolute;
+  z-index: 3;
+  top: 0; right: 0; bottom: 0; left: 0;
+  background: #140a00;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 1.5s var(--ease);
+}
+
 #splash {
   position: absolute;
   top: 0; right: 0; bottom: 0; left: 0;

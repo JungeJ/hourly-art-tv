@@ -10,7 +10,7 @@ COPY helper/requirements.txt /app/helper/requirements.txt
 RUN pip install --no-cache-dir -r /app/helper/requirements.txt
 
 COPY helper/*.py /app/helper/
-COPY tv/index.html tv/main.js tv/local.js tv/style.css tv/icon.png /app/tv/
+COPY tv/index.html tv/main.js tv/local.js tv/nga.js tv/posters.js tv/style.css tv/icon.png /app/tv/
 COPY tv/fonts/*.ttf /app/tv/fonts/
 
 WORKDIR /app/helper

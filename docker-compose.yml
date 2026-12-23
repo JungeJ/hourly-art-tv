@@ -21,8 +21,8 @@ services:
       # Around works that aren't 16:9: blur, mat or solid.
       # Can also be changed on the TV; the TV's choice wins.
       SURROUND: "blur"
-      # Which works to choose from: all, paintings, met-paintings, rijks,
-      # cleveland, vangogh, prints, japanese or european. Can also be
+      # Which works to choose from: all, paintings, modern, posters,
+      # met-paintings, rijks, cleveland, vangogh, prints, japanese or european. Can also be
       # changed on the TV.
       COLLECTION: "all"
       # Type of art: all, landscapes, sea, portraits, stilllife, city or

@@ -157,6 +157,9 @@ def compose(src, out_jpg, out_png, surround="blur", allow_portrait=False):
 
 # Where the TV app draws its label and clock, as fractions of the screen
 LABEL_AREA = (0.05, 0.77, 0.58, 0.94)
+# For label texts that end before 24% or 30% of the width
+LABEL_AREA_24 = (0.05, 0.77, 0.24, 0.94)
+LABEL_AREA_30 = (0.05, 0.77, 0.30, 0.94)
 CLOCK_AREA = (0.72, 0.79, 0.95, 0.94)
 
 
@@ -179,7 +182,8 @@ def _tone(frame, area):
 
 
 def overlay_tones(frame):
-    return {"label": _tone(frame, LABEL_AREA), "clock": _tone(frame, CLOCK_AREA)}
+    return {"label": _tone(frame, LABEL_AREA), "label24": _tone(frame, LABEL_AREA_24),
+            "label30": _tone(frame, LABEL_AREA_30), "clock": _tone(frame, CLOCK_AREA)}
 
 
 FFMPEG = os.environ.get("FFMPEG", "ffmpeg")

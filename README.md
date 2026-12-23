@@ -3,8 +3,9 @@
 # Hourly Art for Samsung TVs
 
 Turn a Samsung TV into a quiet gallery wall. Every hour it shows a different
-artwork from the Met, the Rijksmuseum, the Cleveland Museum of Art or the
-Van Gogh Museum, with a small museum label and a clock.
+artwork from the Met, the Rijksmuseum, the Cleveland Museum of Art, the Van
+Gogh Museum or the National Gallery of Art in Washington, with a small museum
+label and a clock.
 
 > **Based on an original idea by Erwin Junge.** This app builds on
 > [**hourly-art**](https://github.com/ErwinJunge/hourly-art), which shows
@@ -228,18 +229,28 @@ through them without opening the list.
 | Collection | See [Collections](#collections) |
 | Type of art | See [Types of art](#types-of-art) |
 | Religious scenes | Show or hide |
+| Brightness | See [Brightness](#brightness) |
 | Artwork label | How long it stays after a change, always or off |
 | Clock | On or off |
 | New artwork every | 15 or 30 minutes, 1, 2, 3 or 6 hours |
 | Around the artwork | Blurred artwork, gallery mat or solid colour |
 | Raspberry Pi address | Press OK to edit, then Done to save. Add a port only if it isn't 8095 (hidden in HD mode) |
 
+### Brightness
+
+TV apps can't read the TV's light sensor or change its backlight, as Samsung's
+Ambient Mode does. Instead, **Brightness** softens the picture itself: Bright,
+Soft, Calm or Dim. **Follows the time of day** is the default: Soft from 9:00,
+Calm from 17:00 and Dim from 22:00.
+
 ### Collections
 
 | Collection | Contains |
 |---|---|
-| Everything | All six sources, each with an equal share |
-| Paintings | The Met, Rijksmuseum, Cleveland and Van Gogh Museum |
+| Everything | All eight sources, each with an equal share |
+| Paintings | The Met, Rijksmuseum, Cleveland, Van Gogh Museum and National Gallery of Art |
+| Modern art | Paintings from 1900 on, from the National Gallery of Art in Washington and Cleveland |
+| Vintage posters | 231 posters from 1878 to 1929, chosen by hand from the Rijksmuseum, the National Gallery of Art and Cleveland |
 | Met · European paintings | The Met's European Paintings department |
 | Rijksmuseum paintings | Paintings with a public-domain image |
 | Cleveland Museum of Art | Paintings from all cultures, released as CC0 |
@@ -249,7 +260,13 @@ through them without opening the list.
 | European prints | Dürer, Rembrandt, Piranesi, Goya, Whistler and Canaletto (the Met) |
 
 In the prints, every artist gets an equal turn. Portrait-format works are
-skipped, except Van Gogh's, which hang on the gallery mat.
+skipped, except Van Gogh's, modern art and posters, which hang on the gallery mat.
+
+**Modern art** is mostly from before about 1930: Modigliani, Franz Marc, Juan
+Gris, Kirchner, Henri Rousseau, late Monet and others. Later artists are
+usually still in copyright, so museums can't release their work. Washington's
+part is a fixed selection of 138 paintings, without nudes, formal portraits
+and imitations.
 
 ### Types of art
 
@@ -257,7 +274,7 @@ skipped, except Van Gogh's, which hang on the gallery mat.
 
 | Type | How it is found |
 |---|---|
-| Landscapes | Subject tags at the Met, genres at the Van Gogh Museum, and words in the title at the Rijksmuseum and in Cleveland |
+| Landscapes | Subject tags at the Met, genres at the Van Gogh Museum, words in the title at the Rijksmuseum and in Cleveland, and by hand for the National Gallery of Art and the posters |
 | Sea and ships | The same |
 | Portraits | The same |
 | Still lifes and flowers | The same |
@@ -285,7 +302,7 @@ on the TV are saved in `data/settings.json` and take precedence.
 | `TZ` | `Etc/UTC` | Time zone for changes on the hour |
 | `INTERVAL_MINUTES` | `60` | 15, 30, 60, 120, 180 or 360 |
 | `SURROUND` | `blur` | `blur`, `mat` or `solid` |
-| `COLLECTION` | `all` | `all`, `paintings`, `met-paintings`, `rijks`, `cleveland`, `vangogh`, `prints`, `japanese` or `european` |
+| `COLLECTION` | `all` | `all`, `paintings`, `modern`, `posters`, `met-paintings`, `rijks`, `cleveland`, `vangogh`, `prints`, `japanese` or `european` |
 | `SUBJECT` | `all` | `all`, `landscapes`, `sea`, `portraits`, `stilllife`, `city` or `animals` |
 | `RELIGIOUS` | `show` | `show` or `hide` |
 | `MIN_WIDTH` | `2880` | Skip landscape images narrower than this |
@@ -341,6 +358,9 @@ helper falls back on its cache.
 | `helper/frames.py` | Frame composition and video encoding |
 | `tv/main.js` | The TV app: display, remote and settings |
 | `tv/local.js` | HD mode: the sources and composition, on the TV |
+| `tv/nga.js` | The modern paintings from the National Gallery of Art |
+| `tv/posters.js` | The vintage posters |
+| `tools/make_nga_list.py` | Makes that list from the gallery's open data |
 | `tools/make_icon.py` | Draws the app icon |
 
 ### Helper API
@@ -410,6 +430,8 @@ museums, under the museums' own terms:
 
 - **The Met** and **[Cleveland Museum of Art](https://www.clevelandart.org/open-access)**:
   only works released as open access (CC0).
+- **[National Gallery of Art](https://github.com/NationalGalleryOfArt/opendata)**:
+  only images marked as open access (CC0).
 - **[Rijksmuseum](https://data.rijksmuseum.nl/)**: only images marked as public domain.
 - **Van Gogh Museum**: free for **non-commercial use only**; see its
   [terms](https://www.vangoghmuseum.nl/en/about/organisation/terms-and-conditions/use-and-permissions-of-collection-images).

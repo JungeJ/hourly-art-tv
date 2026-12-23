@@ -29,6 +29,9 @@
     <div id="clock-date"></div>
   </div>
 
+  <!-- Dims the artwork, label and clock; see SHADES in main.js -->
+  <div id="shade"></div>
+
   <!-- First start, and when the helper can't be reached -->
   <div id="splash">
     <div class="splash-inner">
@@ -72,6 +75,10 @@
         <div class="row-value"><span class="value"></span><span class="arrow"></span></div>
         <div class="row-note">Applies from the next artwork</div>
       </div>
+      <div class="row" data-key="brightness">
+        <div class="row-name">Brightness</div>
+        <div class="row-value"><span class="value"></span><span class="arrow"></span></div>
+      </div>
       <div class="row" data-key="label">
         <div class="row-name">Artwork label</div>
         <div class="row-value"><span class="value"></span><span class="arrow"></span></div>
@@ -107,6 +114,8 @@
     </div>
   </div>
 
+  <script src="nga.js"></script>
+  <script src="posters.js"></script>
   <script src="local.js"></script>
   <script src="main.js"></script>
 </body>

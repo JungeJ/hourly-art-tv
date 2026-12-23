@@ -31,7 +31,10 @@
     european: "The Met · European Prints",
     rijks: "Rijksmuseum",
     cleveland: "Cleveland Museum of Art",
-    vangogh: "Van Gogh Museum"
+    vangogh: "Van Gogh Museum",
+    nga: "National Gallery of Art",
+    clevelandmodern: "Cleveland Museum of Art",
+    posters: "Vintage posters"
   };
   var LABEL_MODES = [
     { id: "60", text: "1 minute after a change", ms: 60000 },
@@ -39,10 +42,15 @@
     { id: "always", text: "Always", ms: Infinity },
     { id: "off", text: "Off", ms: 0 }
   ];
+  // How far the picture is dimmed
+  var SHADES = { bright: 0, soft: 0.2, calm: 0.38, dim: 0.55 };
+  var BRIGHTNESS_NAMES = { auto: "Follows the time of day", bright: "Bright", soft: "Soft", calm: "Calm", dim: "Dim" };
   var SURROUND_NAMES = { blur: "Blurred artwork", mat: "Gallery mat", solid: "Solid colour" };
   var COLLECTION_NAMES = {
     all: "Everything",
     paintings: "Paintings",
+    modern: "Modern art",
+    posters: "Vintage posters",
     "met-paintings": "Met · European paintings",
     rijks: "Rijksmuseum paintings",
     cleveland: "Cleveland Museum of Art",
@@ -106,6 +114,8 @@
   var HELPER = normalise(helperAddress());
   var labelMode = pref("label", "60");
   var clockOn = pref("clock", "on") === "on";
+  var brightness = pref("brightness", "auto");
+  if (!BRIGHTNESS_NAMES[brightness]) brightness = "auto";
   var server = null; // settings from the helper: interval_minutes, surround, ...
   // Where the artwork comes from: "pi" (the helper, up to 4K) or "tv" (the
   // TV fetches it from the museums itself, in HD; see local.js)
@@ -259,9 +269,9 @@
       loading = null;
       lastError = null;
       console.info("showing " + item.name + " after " + Math.round(performance.now()) + " ms");
+      setLabel(item);  // before the tones, which depend on its length
       applyTones(item);
       hideSplash();
-      setLabel(item);
       showLabel(true);
     }, function (e) {
       loading = null;
@@ -272,9 +282,24 @@
 
   // --- Label --------------------------------------------------------------------
 
+  // Where the label's text ends, as a part of the screen's width
+  function labelEnd() {
+    var end = 0;
+    ["label-title", "label-meta", "label-source"].forEach(function (id) {
+      var range = document.createRange();
+      range.selectNodeContents($(id));
+      end = Math.max(end, range.getBoundingClientRect().right);
+    });
+    return end / window.innerWidth;
+  }
+
   // The helper measures how light the frame is under the label and clock
   function applyTones(item) {
-    var tones = item.tones || {};
+    var measured = item.tones || {};
+    // A short text may stay clear of an artwork that a long one would touch
+    var end = labelEnd();
+    var tones = { clock: measured.clock,
+                  label: (end < 0.235 && measured.label24) || (end < 0.295 && measured.label30) || measured.label };
     ["label", "clock"].forEach(function (id) {
       var el = $(id);
       el.classList.remove("tone-light", "tone-dim");
@@ -287,7 +312,7 @@
     var meta = item.artist || "Unknown artist";
     if (item.date) meta += "  ·  " + item.date;
     $("label-meta").textContent = meta;
-    $("label-source").textContent = COLLECTIONS[item.pool] || "";
+    $("label-source").textContent = item.museum || COLLECTIONS[item.pool] || "";
   }
 
   function labelDuration() {
@@ -318,8 +343,22 @@
 
   // --- Clock ----------------------------------------------------------------------
 
+  // Apps can't read the TV's light sensor, so "auto" goes by the clock
+  function shadeFor(level) {
+    if (level === "auto") {
+      var hour = new Date().getHours();
+      level = hour >= 9 && hour < 17 ? "soft" : hour >= 17 && hour < 22 ? "calm" : "dim";
+    }
+    return SHADES[level];
+  }
+
+  function applyShade(level) {
+    $("shade").style.opacity = shadeFor(level || brightness);
+  }
+
   function tick() {
     var now = new Date();
+    if (!menu) applyShade();
     $("clock-time").textContent = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     $("clock-date").textContent = now.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
   }
@@ -470,6 +509,7 @@
 
   var OPTIONS = {
     mode: function () { return ["pi", "tv"]; },
+    brightness: function () { return Object.keys(BRIGHTNESS_NAMES); },
     label: function () { return LABEL_MODES.map(function (m) { return m.id; }); },
     clock: function () { return ["on", "off"]; },
     interval: function () { return server ? server.intervals.map(String) : []; },
@@ -484,6 +524,7 @@
   function current(key) {
     if (key === "mode") return mode;
     if (key === "label") return labelMode;
+    if (key === "brightness") return brightness;
     if (key === "clock") return clockOn ? "on" : "off";
     if (key === "interval") return server ? String(server.interval_minutes) : "";
     if (key === "surround") return server ? server.surround : "";
@@ -503,6 +544,7 @@
       return n < 60 ? n + " minutes" : n === 60 ? "Hour, on the hour" : n / 60 + " hours";
     }
     if (key === "surround") return SURROUND_NAMES[v] || "—";
+    if (key === "brightness") return BRIGHTNESS_NAMES[v];
     if (key === "collection") return COLLECTION_NAMES[v] || (v ? v : "—");
     if (key === "subject") {
       // A helper from before this setting existed doesn't know it
@@ -598,10 +640,12 @@
   function renderMenu() {
     var items = $("menu").children;
     for (var i = 0; i < items.length; i++) items[i].classList.toggle("focused", i === menu.index);
+    if (menu.key === "brightness") applyShade(menu.options[menu.index]); // try it out
   }
   function closeMenu() {
     menu = null;
     $("menu").classList.remove("open");
+    applyShade();
   }
   function menuKey(k) {
     if (k === KEY.UP) menu.index = Math.max(0, menu.index - 1);
@@ -631,6 +675,10 @@
       labelMode = v;
       setPref("label", v);
       if (v === "off") hideLabel(); else if (shown) showLabel(true);
+    } else if (key === "brightness") {
+      brightness = v;
+      setPref("brightness", v);
+      applyShade();
     } else if (key === "clock") {
       clockOn = v === "on";
       setPref("clock", v);

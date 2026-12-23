@@ -44,8 +44,10 @@ INTERVALS = (15, 30, 60, 120, 180, 360)
 SURROUNDS = ("blur", "mat", "solid")
 # Which of the helper's pools each collection choice draws from
 COLLECTIONS = {
-    "all": sources.POOLS,
-    "paintings": ("paintings", "rijks", "cleveland", "vangogh"),
+    "all": tuple(p for p in sources.POOLS if p != "clevelandmodern"),  # already in cleveland
+    "paintings": ("paintings", "rijks", "cleveland", "vangogh", "nga"),
+    "modern": ("nga", "clevelandmodern"),
+    "posters": ("posters",),
     "met-paintings": ("paintings",),
     "rijks": ("rijks",),
     "cleveland": ("cleveland",),
@@ -214,10 +216,12 @@ def refresh_pools():
     complete = present >= set(sources.REQUIRED_POOLS)
     if rows and complete and age_days(POOLS) < 7:
         # Extra pools missing (new in this version, or their site was down
-        # at the last build): fetch just those, at most once a day
+        # at the last build): fetch just those, new ones straight away and
+        # others at most once a day
         missing = [p for p in sources.EXTRA_BUILDERS if p not in present]
-        if missing and age_days(EXTRAS_TRIED) >= 1:
-            EXTRAS_TRIED.touch()
+        tried = EXTRAS_TRIED.read_text().split() if EXTRAS_TRIED.exists() else []
+        if missing and (age_days(EXTRAS_TRIED) >= 1 or set(missing) - set(tried)):
+            EXTRAS_TRIED.write_text("\n".join(missing))
             worker_status["activity"] = "adding collections to the work list"
             extra = sources.build_extras(missing)
             if extra:
@@ -323,7 +327,7 @@ def prepare_one(rows):
         shutil.move(jpg_tmp, MEDIA / f"{name}.jpg")
         shutil.move(mp4_tmp, MEDIA / f"{name}.mp4")
     meta = {
-        "name": name, "pool": info["pool"], "caption": info["caption"],
+        "name": name, "pool": info["pool"], "museum": info.get("museum", ""), "caption": info["caption"],
         "title": info["title"], "artist": info["artist"] or "unknown", "date": info["date"],
         "credit": info["caption"].split(" — ", 1)[1] if " — " in info["caption"] else "",
         "source_url": info["url"], "hevc_profile": profile, "surround": surround,

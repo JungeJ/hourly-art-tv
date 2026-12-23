@@ -32,11 +32,13 @@ window.LocalArt = (function () {
   var POOL_DAYS = 7;             // work lists are refreshed weekly
   var TRIES = 20;
 
-  var POOLS = ["paintings", "japanese", "european", "rijks", "cleveland", "vangogh"];
-  var PORTRAIT_POOLS = { vangogh: true };
+  var POOLS = ["paintings", "japanese", "european", "rijks", "cleveland", "vangogh", "nga", "posters"];
+  var PORTRAIT_POOLS = { vangogh: true, nga: true, clevelandmodern: true, posters: true };
   var COLLECTIONS = {
     all: POOLS,
-    paintings: ["paintings", "rijks", "cleveland", "vangogh"],
+    paintings: ["paintings", "rijks", "cleveland", "vangogh", "nga"],
+    modern: ["nga", "clevelandmodern"],   // the latter is part of cleveland
+    posters: ["posters"],
     "met-paintings": ["paintings"],
     rijks: ["rijks"],
     cleveland: ["cleveland"],
@@ -45,6 +47,18 @@ window.LocalArt = (function () {
     japanese: ["japanese"],
     european: ["european"]
   };
+  // Cleveland's departments with Western modern art
+  var CLEVELAND_MODERN = { "Modern European Painting and Sculpture": true, "American Painting and Sculpture": true };
+  // The National Gallery of Art's modern paintings, a fixed list (nga.js)
+  var NGA = {};
+  (window.NGA_WORKS || []).forEach(function (w) {
+    NGA[w[0]] = { image: w[1], title: w[2], artist: w[3], date: w[4], types: w[5] };
+  });
+  // Vintage posters from three of the museums, also a fixed list (posters.js)
+  var POSTERS = {};
+  (window.POSTER_WORKS || []).forEach(function (w) {
+    POSTERS[w[0]] = { url: w[1], title: w[2], artist: w[3], date: w[4], types: w[5], museum: w[6] };
+  });
   var INTERVALS = [15, 30, 60, 120, 180, 360];
   var SURROUNDS = ["blur", "mat", "solid"];
   var DEFAULTS = { interval_minutes: 60, surround: "blur", collection: "all", religious: "show",
@@ -274,7 +288,11 @@ window.LocalArt = (function () {
         ids = ids.concat(await rijksSearch(RIJKS_SEARCH + "?" + query({ type: "painting", imageAvailable: "true",
                                                                          title: words[i] })));
       }
-    } else if (name === "cleveland") {
+    } else if (name === "posters") {
+      ids = Object.keys(POSTERS).filter(function (id) { return POSTERS[id].types.indexOf(subject) >= 0; });
+    } else if (name === "nga") {
+      ids = Object.keys(NGA).filter(function (id) { return NGA[id].types.indexOf(subject) >= 0; });
+    } else if (name === "cleveland" || name === "clevelandmodern") {
       ids = first(await clevelandList(CLEVELAND_SUBJECT_TITLES[subject]));
     } else {
       var genres = VGM_SUBJECT_GENRES[subject];
@@ -307,7 +325,17 @@ window.LocalArt = (function () {
       return ids.filter(function (id) { return !excluded[id]; }).map(function (id) { return [id, ""]; });
     },
     cleveland: function () { return clevelandList(); },
-    vangogh: function () { return vangoghList(); }
+    vangogh: function () { return vangoghList(); },
+    posters: async function () { return Object.keys(POSTERS).map(function (id) { return [id, ""]; }); },
+    nga: async function () { return Object.keys(NGA).map(function (id) { return [id, ""]; }); },
+    clevelandmodern: async function () {
+      var res = await getJSON(CLEVELAND_API + "?" + query({
+        type: "Painting", cc0: 1, has_image: 1, created_after: 1900,
+        fields: "id,department,creation_date_earliest", limit: 1000 }), null, 120000);
+      return res.data.filter(function (a) {
+        return CLEVELAND_MODERN[a.department] && a.creation_date_earliest >= 1900;
+      }).map(function (a) { return [String(a.id), ""]; });
+    }
   };
 
   // A pool's work list, built the first time it's needed and then weekly
@@ -463,7 +491,7 @@ window.LocalArt = (function () {
     var timespan = [].concat(produced.timespan || {})[0];
     return {
       name: "rijks-" + id, url: url.replace(/\/full\/(max|full)\//, "/full/!1920,1920/"),
-      title: title, artist: english(produced.referred_to_by),
+      title: title, artist: english(produced.referred_to_by).replace(/\s*\((mentioned on object|signed by artist)\)/, ""),
       date: english(timespan.identified_by), religious: religious
     };
   }
@@ -506,10 +534,26 @@ window.LocalArt = (function () {
              religious: RELIGIOUS_TITLE.test(title) };
   }
 
+  function posterObject(id) {
+    var w = POSTERS[id];
+    if (!w) throw unsuitable("no longer in the list");
+    return { name: "poster-" + id, url: w.url.replace("SIZE,SIZE", "1920,1920"), title: w.title,
+             artist: w.artist, date: w.date, museum: w.museum, religious: false };
+  }
+
+  function ngaObject(id) {
+    var w = NGA[id];
+    if (!w) throw unsuitable("no longer in the list");
+    return { name: "nga-" + id, url: "https://api.nga.gov/iiif/" + w.image + "/full/!1920,1920/0/default.jpg",
+             title: w.title, artist: w.artist, date: w.date, religious: RELIGIOUS_TITLE.test(w.title) };
+  }
+
   async function lookup(row) {
     var info;
     if (row.pool === "rijks") info = await rijksObject(row.id);
-    else if (row.pool === "cleveland") info = await clevelandObject(row.id);
+    else if (row.pool === "posters") info = posterObject(row.id);
+    else if (row.pool === "nga") info = ngaObject(row.id);
+    else if (row.pool === "cleveland" || row.pool === "clevelandmodern") info = await clevelandObject(row.id);
     else if (row.pool === "vangogh") info = await vangoghObject(row.id);
     else info = await metObject(row.pool, row.id, row.artist);
     info.pool = row.pool;
@@ -690,7 +734,9 @@ window.LocalArt = (function () {
   };
 
   // How text should look over part of the frame: light, dim or busy
-  var AREAS = { label: [0.05, 0.77, 0.58, 0.94], clock: [0.72, 0.79, 0.95, 0.94] };
+  // (label24 and label30: for texts that end before 24% or 30% of the width)
+  var AREAS = { label: [0.05, 0.77, 0.58, 0.94], label24: [0.05, 0.77, 0.24, 0.94],
+                label30: [0.05, 0.77, 0.30, 0.94], clock: [0.72, 0.79, 0.95, 0.94] };
   function tones(frame) {
     var s = canvas(384, 216), sc = s.getContext("2d");
     sc.drawImage(frame, 0, 0, 384, 216);
@@ -880,7 +926,7 @@ window.LocalArt = (function () {
 
   function describe(item) {
     var now = Date.now() / 1000;
-    var keys = ["name", "pool", "title", "artist", "date", "caption", "image", "fill", "tones",
+    var keys = ["name", "pool", "museum", "title", "artist", "date", "caption", "image", "fill", "tones",
                 "source_size", "changed_at"];
     var out = {};
     keys.forEach(function (k) { out[k] = item[k]; });

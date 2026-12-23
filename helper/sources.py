@@ -1,5 +1,5 @@
 """Public-domain artwork from the Met, the Rijksmuseum, the Cleveland
-Museum of Art and the Van Gogh Museum.
+Museum of Art, the Van Gogh Museum and the National Gallery of Art.
 
 The Met and Rijksmuseum pools are a port of the selection logic in
 ErwinJunge/hourly-art (bin/hourly-art): the same four pools, the same
@@ -9,7 +9,9 @@ apart; bursts to the Met get an IP blocked for a while).
 Cleveland releases its public-domain images as CC0. The Van Gogh Museum has
 no API: its works are read from the website's own collection search, and
 its images may be used for free for non-commercial purposes, such as a
-private art screen.
+private art screen. The National Gallery of Art's modern paintings are a
+fixed list (tv/nga.js, made by tools/make_nga_list.py), and so are the vintage posters
+(tv/posters.js, from three of these museums).
 """
 import html
 import json
@@ -19,6 +21,7 @@ import re
 import time
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 log = logging.getLogger("sources")
 
@@ -29,18 +32,27 @@ RIJKS_SEARCH = "https://data.rijksmuseum.nl/search/collection"
 AAT_ENGLISH = "http://vocab.getty.edu/aat/300388277"
 USER_AGENT = "hourly-art-tv/1.0 (personal art display)"
 
-POOLS = ("paintings", "japanese", "european", "rijks", "cleveland", "vangogh")
+# clevelandmodern is the part of cleveland that belongs in "Modern art"
+POOLS = ("paintings", "japanese", "european", "rijks", "cleveland", "vangogh", "nga", "posters",
+         "clevelandmodern")
 # The pools of the original; a build without one of these counts as failed.
 # The others are extras: if their site is down, the rest still works
 REQUIRED_POOLS = ("paintings", "japanese", "european", "rijks")
 # Works that may be portrait-format (shown on a mat instead of skipped)
-PORTRAIT_POOLS = ("vangogh",)
+PORTRAIT_POOLS = ("vangogh", "nga", "clevelandmodern", "posters")
 
 CLEVELAND_API = "https://openaccess-api.clevelandart.org/api/artworks/"
 VGM = "https://www.vangoghmuseum.nl"
 # Ask for at most 4400px: plenty for 4K, and under the image server's
 # 20-megapixel limit
 VGM_IMAGE = "https://iiif.micr.io/{}/full/!4400,4400/0/default.jpg"
+
+POSTER_LIST = Path(__file__).resolve().parent.parent / "tv" / "posters.js"
+NGA_LIST = Path(__file__).resolve().parent.parent / "tv" / "nga.js"
+# Its server gives at most 4096px
+NGA_IMAGE = "https://api.nga.gov/iiif/{}/full/!4096,4096/0/default.jpg"
+# Cleveland's departments with Western modern art
+CLEVELAND_MODERN = ("Modern European Painting and Sculpture", "American Painting and Sculpture")
 
 JAPANESE_ARTISTS = ["Hokusai", "Hiroshige", "Kiyonaga", "Harunobu", "Kuniyoshi", "Kiyochika"]
 EUROPEAN_ARTISTS = ["Dürer", "Rembrandt", "Piranesi", "Goya", "Whistler", "Canaletto"]
@@ -258,6 +270,39 @@ def cleveland_ids(title=None):
     return [i for i, t in cleveland_works() if not title or title.search(t)]
 
 
+def cleveland_modern_ids():
+    """Cleveland's European and American CC0 paintings from 1900 on."""
+    q = urllib.parse.urlencode({"type": "Painting", "cc0": 1, "has_image": 1, "created_after": 1900,
+                                "fields": "id,department,creation_date_earliest", "limit": 1000})
+    data = get_json(f"{CLEVELAND_API}?{q}", timeout=120)["data"]
+    return [str(a["id"]) for a in data
+            if a.get("department") in CLEVELAND_MODERN and (a.get("creation_date_earliest") or 0) >= 1900]
+
+
+def _list_works(path):
+    """{id: rest of the row} from a list that comes with the app."""
+    text = path.read_text(encoding="utf-8")
+    return {w[0]: w[1:] for w in json.loads(text[text.index("\n[") + 1:])}
+
+
+def nga_works():
+    """{id: (image, title, artist, date, types of art)}"""
+    return _list_works(NGA_LIST)
+
+
+def poster_works():
+    """{id: (image url, title, artist, date, types of art, museum)}"""
+    return _list_works(POSTER_LIST)
+
+
+def poster_ids():
+    return list(poster_works())
+
+
+def nga_ids():
+    return list(nga_works())
+
+
 def vangogh_ids(genre=None):
     """Every painting by Vincent van Gogh in the Van Gogh Museum's collection, or in one genre."""
     start = 0
@@ -274,7 +319,8 @@ def vangogh_ids(genre=None):
             return
 
 
-EXTRA_BUILDERS = {"cleveland": cleveland_ids, "vangogh": vangogh_ids}
+EXTRA_BUILDERS = {"cleveland": cleveland_ids, "vangogh": vangogh_ids, "nga": nga_ids, "posters": poster_ids,
+                  "clevelandmodern": cleveland_modern_ids}
 
 
 def build_extras(pools):
@@ -307,7 +353,11 @@ def subject_ids(pool, subject):
         return {i for word in RIJKS_SUBJECT_TITLES[subject] for i in rijks_search(
             f"{RIJKS_SEARCH}?" + urllib.parse.urlencode(
                 {"type": "painting", "imageAvailable": "true", "title": word}))}
-    if pool == "cleveland":
+    if pool == "posters":
+        return {i for i, w in poster_works().items() if subject in w[4]}
+    if pool == "nga":
+        return {i for i, w in nga_works().items() if subject in w[4]}
+    if pool in ("cleveland", "clevelandmodern"):
         return set(cleveland_ids(CLEVELAND_SUBJECT_TITLES[subject]))
     return {i for genre in VGM_SUBJECT_GENRES[subject] for i in vangogh_ids(genre)}
 
@@ -367,6 +417,7 @@ def rijks_object(oid):
     produced = obj.get("produced_by") or {}
     title = _english([i for i in obj.get("identified_by") or [] if i.get("type") == "Name"])
     artist = _english(produced.get("referred_to_by") or [])
+    artist = re.sub(r"\s*\((mentioned on object|signed by artist)\)", "", artist)
     timespan = produced.get("timespan") or {}
     if isinstance(timespan, list):  # made in stages; the first will do
         timespan = timespan[0]
@@ -444,6 +495,14 @@ def cleveland_object(oid):
     return url, title, artist, obj.get("creation_date") or "", bool(RELIGIOUS_TITLE.search(title))
 
 
+def nga_object(oid):
+    """Return (image url, title, artist, date, religious) for a National Gallery of Art work."""
+    if oid not in (works := nga_works()):
+        raise Unsuitable("no longer in the list")
+    image, title, artist, date, _ = works[oid]
+    return NGA_IMAGE.format(image), title, artist, date, bool(RELIGIOUS_TITLE.search(title))
+
+
 def _meta(page, prop):
     m = re.search(r'<meta (?:property|name)="%s" content="([^"]*)"' % re.escape(prop), page)
     return html.unescape(m.group(1)) if m else ""
@@ -471,10 +530,19 @@ def vangogh_object(oid):
 def lookup(row):
     """Return a dict describing the work in row, or raise Unsuitable."""
     pool, oid, artist = row
+    museum = ""
     if pool == "rijks":
         url, title, artist_name, date, religious = rijks_object(oid)
         name = f"rijks-{oid}"
-    elif pool == "cleveland":
+    elif pool == "posters":
+        if oid not in (works := poster_works()):
+            raise Unsuitable("no longer in the list")
+        url, title, artist_name, date, _, museum = works[oid]
+        url, religious, name = url.replace("SIZE", "4096"), False, f"poster-{oid}"
+    elif pool == "nga":
+        url, title, artist_name, date, religious = nga_object(oid)
+        name = f"nga-{oid}"
+    elif pool in ("cleveland", "clevelandmodern"):
         url, title, artist_name, date, religious = cleveland_object(oid)
         name = f"cma-{oid}"
     elif pool == "vangogh":
@@ -483,6 +551,6 @@ def lookup(row):
     else:
         url, title, artist_name, date, religious = met_object(pool, oid, artist)
         name = f"met-{oid}"
-    return {"name": name, "pool": pool, "url": url, "title": title,
+    return {"name": name, "pool": pool, "museum": museum, "url": url, "title": title,
             "artist": artist_name, "date": date, "religious": religious,
             "caption": make_caption(title, artist_name, date)}
