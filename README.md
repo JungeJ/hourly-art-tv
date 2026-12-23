@@ -67,18 +67,20 @@ You can switch modes at any time in the app's settings.
 
 Skip this part if you only want HD mode.
 
-You need a Raspberry Pi or other always-on computer on the same network as
-the TV, with [Docker Engine and the Compose
-plugin](https://docs.docker.com/engine/install/debian/), `git`, and about
-2 GB of free space for cached artworks.
+You need a Raspberry Pi with a 64-bit system, or another always-on computer,
+on the same network as the TV, with [Docker Engine and the Compose
+plugin](https://docs.docker.com/engine/install/debian/) and about 2 GB of free
+space for cached artworks.
 
-1. On the Pi, download the project and start the helper. Add `sudo` before
+1. On the Pi, download the settings file and start the helper. Docker
+   downloads the ready-made image. Add `sudo` before
    `docker` if your user isn't in the `docker` group:
 
    ```sh
-   git clone https://github.com/JungeJ/hourly-art-tv.git
+   mkdir hourly-art-tv
    cd hourly-art-tv
-   docker compose up -d --build
+   curl -fLO https://raw.githubusercontent.com/JungeJ/hourly-art-tv/main/docker-compose.yml
+   docker compose up -d
    ```
 
 2. Set your time zone: change `TZ` in `docker-compose.yml`, for example to
@@ -315,8 +317,10 @@ new port in the address on the TV.
 
 ## Updating
 
-- **Helper:** in its folder, run `git pull`, then
-  `docker compose up -d --build`. The `data` folder is kept.
+- **Helper:** in its folder, run `docker compose pull`, then
+  `docker compose up -d`. The `data` folder is kept.
+- **Helper installed before the ready-made image existed:** first replace
+  `docker-compose.yml` with the new one, and set your time zone in it again.
 - **TV app:** run `git pull`, then repeat [step 6](#6-build-and-install) with
   the same certificate.
 
@@ -373,6 +377,12 @@ helper falls back on its cache.
 | `GET /api/status` | What the helper is doing |
 
 ## Development
+
+To build the image yourself, download the whole project and run:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+```
 
 To run the helper without Docker you need Python 3.12 or newer and an `ffmpeg`
 with libx265:

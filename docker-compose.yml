@@ -1,8 +1,8 @@
 services:
   hourly-art:
-    build:
-      context: .
-      dockerfile: helper/Dockerfile
+    # Ready-made for 64-bit Raspberry Pi OS and regular PCs. To build it
+    # yourself, see docker-compose.build.yml
+    image: ghcr.io/jungej/hourly-art-tv:latest
     container_name: hourly-art
     restart: unless-stopped
     ports:
@@ -22,8 +22,8 @@ services:
       # Can also be changed on the TV; the TV's choice wins.
       SURROUND: "blur"
       # Which works to choose from: all, paintings, modern, posters,
-      # met-paintings, rijks, cleveland, vangogh, prints, japanese or european. Can also be
-      # changed on the TV.
+      # met-paintings, rijks, cleveland, vangogh, prints, japanese or
+      # european. Can also be changed on the TV.
       COLLECTION: "all"
       # Type of art: all, landscapes, sea, portraits, stilllife, city or
       # animals. Also on the TV.
