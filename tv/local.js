@@ -8,7 +8,7 @@
  *
  *   GET  /api/current   the artwork to show, or a 503 while preparing one
  *   POST /api/next      skip to another artwork
- *   GET  /api/settings  interval, surround, collection, religious
+ *   GET  /api/settings  interval, surround, collection, religious, subject
  *   POST /api/settings  change them
  *
  * Settings and work lists are kept in localStorage. A packaged Tizen app
@@ -47,7 +47,8 @@ window.LocalArt = (function () {
   };
   var INTERVALS = [15, 30, 60, 120, 180, 360];
   var SURROUNDS = ["blur", "mat", "solid"];
-  var DEFAULTS = { interval_minutes: 60, surround: "blur", collection: "all", religious: "show" };
+  var DEFAULTS = { interval_minutes: 60, surround: "blur", collection: "all", religious: "show",
+                   subject: "all" };
 
   // --- Filters (the same as the helper's sources.py) -------------------------
 
@@ -76,6 +77,46 @@ window.LocalArt = (function () {
     "moses|judith|samson|tobias|tobit|jonah|lazarus|john the baptist|pope|bishop|" +
     "monks?|nuns?|heilige|christus|kruisiging|aanbidding|bewening|graflegging|" +
     "apostel\\w*|engel\\w*|bijbel\\w*|vlucht naar egypte)\\b", "i");
+
+  // Types of art, and how each museum marks them (see sources.py)
+  var SUBJECTS = ["all", "landscapes", "sea", "portraits", "stilllife", "city", "animals"];
+  var MET_DEPARTMENTS = { paintings: 11, japanese: 6, european: 9 };
+  var MET_SUBJECT_TAGS = {
+    landscapes: ["Landscapes", "Mountains"],
+    sea: ["Seascapes", "Ships", "Boats"],
+    portraits: ["Portraits"],
+    stilllife: ["Still Life", "Flowers"],
+    city: ["Cities", "Buildings"],
+    animals: ["Animals"]
+  };
+  // The Met tags any horse in the background, so animals go by title as well
+  var MET_SUBJECT_TITLES = {
+    animals: ["horse", "horses", "bird", "birds", "dog", "dogs", "cat", "cats", "cattle", "cows", "sheep"]
+  };
+  var RIJKS_SUBJECT_TITLES = {
+    landscapes: ["landscape", "river", "mountain", "forest"],
+    sea: ["sea", "ship", "ships", "warship", "boats", "harbour", "beach"],
+    portraits: ["portrait"],
+    stilllife: ["still life", "flowers", "vase", "fruit"],
+    city: ["city", "town", "street", "canal", "church"],
+    animals: ["cattle", "cows", "horse", "horses", "birds", "dog", "sheep", "cat"]
+  };
+  var VGM_SUBJECT_GENRES = {
+    landscapes: ["landscape (representation)", "river landscape"],
+    sea: ["seascape", "coastal landscape", "marine (harbour view)"],
+    portraits: ["self-portrait", "portrait", "heads"],
+    stilllife: ["still life"],
+    city: ["cityscape", "townscape", "street scene"],
+    animals: ["animal art"]
+  };
+  var CLEVELAND_SUBJECT_TITLES = {
+    landscapes: /\b(landscapes?|rivers?|mountains?|valley|forest|woods|hills|waterfall|meadows?)\b/i,
+    sea: /\b(sea|seascape|ships?|warship|harbou?r|coast|boats?|shore|beach)\b/i,
+    portraits: /\b(portraits?|self-portrait)\b/i,
+    stilllife: /\b(still life|flowers?|bouquet|vase|blossoms?|peon(y|ies)|roses)\b/i,
+    city: /\b(city|town|streets?|church|cathedral|palace|castle|bridge|square)\b/i,
+    animals: /\b(animals?|dogs?|horses?|birds?|cats?|cattle|cows?|sheep|tigers?|cranes?|geese|ducks?)\b/i
+  };
 
   function unsuitable(why) {
     var e = new Error(why);
@@ -169,6 +210,79 @@ window.LocalArt = (function () {
     return ids;
   }
 
+  // Cleveland's paintings as [id, title]; fetched at most once a day
+  var clevelandWorks = null;
+  async function clevelandAll() {
+    if (clevelandWorks && Date.now() - clevelandWorks.t < 86400000) return clevelandWorks.works;
+    var works = [], skip = 0;
+    for (;;) {
+      var url = CLEVELAND_API + "?" + query({ type: "Painting", cc0: 1, has_image: 1,
+                                              fields: "id,title", limit: 1000, skip: skip });
+      var res = null;
+      for (var attempt = 0; !res; attempt++) {   // these long lists time out now and then
+        try { res = await getJSON(url, null, 120000); } catch (e) {
+          if (attempt === 2) throw e;
+          await sleep(5000);
+        }
+      }
+      if (!Array.isArray(res.data)) throw new Error("unexpected Cleveland reply");
+      res.data.forEach(function (a) { works.push([String(a.id), a.title || ""]); });
+      skip += 1000;
+      await sleep(1000);
+      if (!res.data.length || skip >= res.info.total) {
+        clevelandWorks = { t: Date.now(), works: works };
+        return works;
+      }
+    }
+  }
+  async function clevelandList(title) {
+    return (await clevelandAll())
+      .filter(function (w) { return !title || title.test(w[1]); })
+      .map(function (w) { return [w[0], ""]; });
+  }
+
+  async function vangoghList(genre) {
+    var rows = [], start = 0;
+    for (;;) {
+      var params = { q: "", Type: "painting", Artist: "Vincent van Gogh", from: start };
+      if (genre) params.Genre = genre;
+      var res = await getJSON(VGM + "/en/collection/search?" + query(params));
+      var re = /href="\/en\/collection\/([A-Za-z0-9]+)"/g, m, found = {};
+      while ((m = re.exec(res.resultsHtml || ""))) found[m[1]] = true;
+      var ids = Object.keys(found);
+      ids.forEach(function (id) { rows.push([id, ""]); });
+      start += 24;
+      await sleep(1000);
+      if (!ids.length || !res.hasMoreResults) return rows;
+    }
+  }
+
+  // The IDs in a museum's collection that show a subject
+  async function subjectIds(name, subject) {
+    var ids = [], i;
+    function first(rows) { return rows.map(function (r) { return r[0]; }); }
+    if (MET_DEPARTMENTS[name]) {
+      var searches = MET_SUBJECT_TAGS[subject].map(function (t) { return { q: t, tags: "true" }; })
+        .concat((MET_SUBJECT_TITLES[subject] || []).map(function (t) { return { q: t, title: "true" }; }));
+      for (i = 0; i < searches.length; i++) {
+        ids = ids.concat(await metSearchIds(Object.assign({ departmentId: MET_DEPARTMENTS[name],
+                                                            isPublicDomain: "true", hasImages: "true" }, searches[i])));
+      }
+    } else if (name === "rijks") {
+      var words = RIJKS_SUBJECT_TITLES[subject];
+      for (i = 0; i < words.length; i++) {
+        ids = ids.concat(await rijksSearch(RIJKS_SEARCH + "?" + query({ type: "painting", imageAvailable: "true",
+                                                                         title: words[i] })));
+      }
+    } else if (name === "cleveland") {
+      ids = first(await clevelandList(CLEVELAND_SUBJECT_TITLES[subject]));
+    } else {
+      var genres = VGM_SUBJECT_GENRES[subject];
+      for (i = 0; i < genres.length; i++) ids = ids.concat(first(await vangoghList(genres[i])));
+    }
+    return ids;
+  }
+
   var BUILDERS = {
     paintings: async function () {
       var res = await getJSON(MET_API + "/objects?departmentIds=11", null, 60000);
@@ -192,32 +306,8 @@ window.LocalArt = (function () {
       var ids = await rijksSearch(RIJKS_SEARCH + "?type=painting&imageAvailable=true");
       return ids.filter(function (id) { return !excluded[id]; }).map(function (id) { return [id, ""]; });
     },
-    cleveland: async function () {
-      var rows = [], skip = 0;
-      for (;;) {
-        var res = await getJSON(CLEVELAND_API + "?" + query({ type: "Painting", cc0: 1, has_image: 1,
-                                                               fields: "id", limit: 1000, skip: skip }), null, 120000);
-        if (!Array.isArray(res.data)) throw new Error("unexpected Cleveland reply");
-        res.data.forEach(function (a) { rows.push([String(a.id), ""]); });
-        skip += 1000;
-        await sleep(1000);
-        if (!res.data.length || skip >= res.info.total) return rows;
-      }
-    },
-    vangogh: async function () {
-      var rows = [], start = 0;
-      for (;;) {
-        var res = await getJSON(VGM + "/en/collection/search?" + query({ q: "", Type: "painting",
-                                                                          Artist: "Vincent van Gogh", from: start }));
-        var re = /href="\/en\/collection\/([A-Za-z0-9]+)"/g, m, found = {};
-        while ((m = re.exec(res.resultsHtml || ""))) found[m[1]] = true;
-        var ids = Object.keys(found);
-        ids.forEach(function (id) { rows.push([id, ""]); });
-        start += 24;
-        await sleep(1000);
-        if (!ids.length || !res.hasMoreResults) return rows;
-      }
-    }
+    cleveland: function () { return clevelandList(); },
+    vangogh: function () { return vangoghList(); }
   };
 
   // A pool's work list, built the first time it's needed and then weekly
@@ -240,11 +330,66 @@ window.LocalArt = (function () {
     }
   }
 
+  // The works in a pool that show a subject, as {id: true}; built when first
+  // needed and then weekly, like the work lists
+  async function subjectWorks(name, subject) {
+    var key = "subject." + name + "." + subject;
+    var cached = load(key, null);
+    if (!(cached && Date.now() - cached.t < POOL_DAYS * 86400000)) {
+      var rows = await pool(name);
+      status = "finding this type of art";
+      try {
+        var found = asSet(await subjectIds(name, subject));
+        // A portrait with a dog or some flowers in it is still a portrait
+        var not = subject === "portraits" ? {} : await subjectWorks(name, "portraits");
+        var ids = rows.map(function (r) { return r[0]; })
+          .filter(function (id) { return found[id] && !not[id]; });
+        cached = { t: Date.now(), ids: ids };
+        save(key, cached);
+      } catch (e) {
+        if (!cached) throw e;   // an old list beats none
+      }
+    }
+    return asSet(cached.ids);
+  }
+  function asSet(ids) {
+    var set = {};
+    ids.forEach(function (id) { set[id] = true; });
+    return set;
+  }
+
   // A pool first, then (in pools built per artist) an artist, then a work
   async function pick() {
     var pools = COLLECTIONS[settings.collection] || POOLS;
+    if (settings.subject !== "all") return pickSubject(pools, settings.subject);
     var name = pools[Math.floor(Math.random() * pools.length)];
-    var rows = await pool(name);
+    return pickFrom(name, await pool(name));
+  }
+
+  async function pickSubject(pools, subject) {
+    var choices = [], total = 0, failed = null;
+    for (var i = 0; i < pools.length; i++) {
+      try {
+        var works = await subjectWorks(pools[i], subject);
+        var rows = (await pool(pools[i])).filter(function (r) { return works[r[0]]; });
+        // Pools with under 50 works get fewer turns, so they don't repeat too often
+        var weight = Math.min(rows.length, 50);
+        if (weight) choices.push({ name: pools[i], rows: rows, weight: weight });
+        total += weight;
+      } catch (e) { failed = e; }  // the other museums still work
+    }
+    if (!choices.length) {
+      if (failed) throw failed;
+      var none = unsuitable("This collection has no works of this type");
+      none.empty = true;
+      throw none;
+    }
+    var at = Math.random() * total, k = 0;
+    while (k < choices.length - 1 && (at -= choices[k].weight) >= 0) k++;
+    return pickFrom(choices[k].name, choices[k].rows);
+  }
+
+  function pickFrom(name, rows) {
     var artists = {};
     rows.forEach(function (r) { if (r[1]) artists[r[1]] = true; });
     var names = Object.keys(artists);
@@ -314,10 +459,12 @@ window.LocalArt = (function () {
         });
       });
     }
+    // Works made in stages have a list; the first will do
+    var timespan = [].concat(produced.timespan || {})[0];
     return {
       name: "rijks-" + id, url: url.replace(/\/full\/(max|full)\//, "/full/!1920,1920/"),
       title: title, artist: english(produced.referred_to_by),
-      date: english((produced.timespan || {}).identified_by), religious: religious
+      date: english(timespan.identified_by), religious: religious
     };
   }
 
@@ -345,8 +492,10 @@ window.LocalArt = (function () {
       var el = doc.querySelector('meta[property="' + prop + '"]');
       return el ? el.getAttribute("content") : "";
     }
-    var og = meta("og:title"), cut = og.indexOf(" - ");
-    var artist = cut > 0 ? og.slice(0, cut) : "", title = cut > 0 ? og.slice(cut + 3) : "";
+    // The page title reads 'Vincent van Gogh - The Potato Eaters - Van Gogh Museum'
+    // (og:title comes in two layouts, so it can't be relied on)
+    var heading = doc.title.trim().replace(/ - Van Gogh Museum$/, ""), cut = heading.indexOf(" - ");
+    var artist = cut > 0 ? heading.slice(0, cut) : "", title = cut > 0 ? heading.slice(cut + 3) : "";
     var image = /iiif\.micr\.io\/([A-Za-z0-9]+)\//.exec(meta("og:image"));
     if (!title || !image) throw unsuitable("page without title or image");
     // og:image:alt reads 'Vincent van Gogh, The Potato Eaters, 1885'
@@ -605,18 +754,22 @@ window.LocalArt = (function () {
   var next = null;               // the prepared next one
   var preparing = null;          // promise of the preparation under way
   var problem = null;            // the last network failure, if every try failed
+  var notice = null;             // something the viewer should know (settings panel)
   var active = false;            // main.js switches this mode on and off
 
   function fits(item) {
     return item.surround === settings.surround &&
       (COLLECTIONS[settings.collection] || POOLS).indexOf(item.pool) >= 0 &&
-      !(settings.religious === "hide" && item.religious);
+      !(settings.religious === "hide" && item.religious) &&
+      (settings.subject === "all" || item.subject === settings.subject);
   }
 
   // Fetch and compose a work; info given means that work, else a random one
   async function prepareOne(info) {
     if (!info) {
+      var subject = settings.subject;
       info = await lookup(await pick());
+      info.subject = subject;
       if (settings.religious === "hide" && info.religious) throw unsuitable("religious subject");
       if ((current && current.name === info.name) || (next && next.name === info.name)) {
         throw unsuitable("already showing");
@@ -643,6 +796,7 @@ window.LocalArt = (function () {
         problem = null;
         return item;
       } catch (e) {
+        if (e.empty) { problem = notice = e.message; return null; }
         if (e.unsuitable) { console.info("skipped: " + e.message); continue; }
         console.warn("fetch failed", e);
         if (e.network || /replied|didn't load/.test(e.message)) lastNetwork = e;
@@ -701,7 +855,7 @@ window.LocalArt = (function () {
     if (current && current !== item) release(current);
     current = item;
     var keep = {};
-    ["name", "pool", "url", "title", "artist", "date", "caption", "religious", "changed_at"]
+    ["name", "pool", "url", "title", "artist", "date", "caption", "religious", "subject", "changed_at"]
       .forEach(function (k) { keep[k] = item[k]; });
     save("current", keep);
   }
@@ -732,6 +886,7 @@ window.LocalArt = (function () {
     keys.forEach(function (k) { out[k] = item[k]; });
     out.next_change = nextChange(now);
     out.server_time = now;
+    out.notice = notice;
     return out;
   }
 
@@ -749,7 +904,7 @@ window.LocalArt = (function () {
 
   function getSettings() {
     return Object.assign({}, settings, { intervals: INTERVALS, surrounds: SURROUNDS,
-                                         collections: Object.keys(COLLECTIONS) });
+                                         collections: Object.keys(COLLECTIONS), subjects: SUBJECTS });
   }
 
   function updateSettings(body) {
@@ -758,6 +913,7 @@ window.LocalArt = (function () {
     if (SURROUNDS.indexOf(body.surround) >= 0) clean.surround = body.surround;
     if (COLLECTIONS[body.collection]) clean.collection = body.collection;
     if (body.religious === "show" || body.religious === "hide") clean.religious = body.religious;
+    if (SUBJECTS.indexOf(body.subject) >= 0) clean.subject = body.subject;
     Object.assign(settings, clean);
     save("settings", settings);
     // The prepared next one may no longer fit
@@ -765,7 +921,7 @@ window.LocalArt = (function () {
       release(next);
       next = null;
     }
-    problem = null;
+    problem = notice = null;
     work();
     return getSettings();
   }

@@ -34,8 +34,10 @@ Van Gogh Museum, with a small museum label and a clock.
   museum.
 - **A museum label** that fades away, and a clock you can turn off. Their
   text adapts to how light the artwork is underneath.
-- **Everything on the remote:** collection, interval (15 minutes to 6 hours),
-  surround, label and clock.
+- **Choose what you see:** by museum, and by type of art, such as landscapes,
+  portraits or still lifes.
+- **Everything on the remote:** collection, type of art, interval (15 minutes
+  to 6 hours), surround, label and clock.
 - **Filters** for nudity (always on) and religious scenes (optional).
 
 ## Choose a mode
@@ -93,9 +95,17 @@ plugin](https://docs.docker.com/engine/install/debian/), `git`, and about
 
 ## Part 2: Install the TV app
 
-The app isn't in Samsung's store, so you build it and sign it with your own
-free certificate. A certificate only works for the TVs it lists, which is why
-there is no ready-made package to download. You do this once.
+The app isn't in Samsung's store, so it has to be signed with a free Samsung
+certificate of your own, which only works for your TVs. There are two ways:
+
+- **With an installer app.** Each [release](https://github.com/JungeJ/hourly-art-tv/releases/latest)
+  has a ready-made `HourlyArt.wgt`. It is unsigned, so use a tool that signs
+  it for your TV, such as [Apps2Samsung](https://github.com/Apps2Samsung/Apps2Samsung)
+  or [TizenBrew Installer](https://github.com/reisxd/TizenBrewInstaller). These
+  are community tools, not made by Samsung or by this project, and this route
+  hasn't been tested with Hourly Art yet. Then continue with [step 7](#7-first-start).
+- **With Samsung's own tools**, as described below. This is how the app was
+  developed and tested. You do it once.
 
 You need a Windows, macOS or Linux computer on the same network as the TV,
 and a free Samsung account.
@@ -209,12 +219,14 @@ The app turns off the TV's screensaver while it runs. Keep that in mind on an
 | ▲ | Open the settings |
 | Back | Close the settings, or leave the app |
 
-In the settings, ▲ ▼ choose a row and ◀ ▶ change it.
+In the settings, ▲ ▼ choose a row and OK opens its list of choices. ◀ ▶ step
+through them without opening the list.
 
 | Setting | Choices |
 |---|---|
 | Artwork from | Raspberry Pi (up to 4K), or this TV only (HD) |
-| Collection | See below |
+| Collection | See [Collections](#collections) |
+| Type of art | See [Types of art](#types-of-art) |
 | Religious scenes | Show or hide |
 | Artwork label | How long it stays after a change, always or off |
 | Clock | On or off |
@@ -239,6 +251,27 @@ In the settings, ▲ ▼ choose a row and ◀ ▶ change it.
 In the prints, every artist gets an equal turn. Portrait-format works are
 skipped, except Van Gogh's, which hang on the gallery mat.
 
+### Types of art
+
+**Type of art** narrows down the chosen collection:
+
+| Type | How it is found |
+|---|---|
+| Landscapes | Subject tags at the Met, genres at the Van Gogh Museum, and words in the title at the Rijksmuseum and in Cleveland |
+| Sea and ships | The same |
+| Portraits | The same |
+| Still lifes and flowers | The same |
+| Cities and buildings | The same |
+| Animals | The same, but mostly by title at the Met |
+
+The museums don't label everything, so some works are missed and now and then
+one doesn't belong. The first time you choose a type, finding the works can
+take a few minutes. Some combinations are small: the Van Gogh Museum has only
+a handful of animal paintings, so those repeat sooner. If a collection has no
+works of a type at all, the settings panel says so.
+
+### Filters
+
 The filters rely on museum tags, subject codes and keywords. They catch most
 nudity and religious scenes, but **not everything**.
 
@@ -253,6 +286,7 @@ on the TV are saved in `data/settings.json` and take precedence.
 | `INTERVAL_MINUTES` | `60` | 15, 30, 60, 120, 180 or 360 |
 | `SURROUND` | `blur` | `blur`, `mat` or `solid` |
 | `COLLECTION` | `all` | `all`, `paintings`, `met-paintings`, `rijks`, `cleveland`, `vangogh`, `prints`, `japanese` or `european` |
+| `SUBJECT` | `all` | `all`, `landscapes`, `sea`, `portraits`, `stilllife`, `city` or `animals` |
 | `RELIGIOUS` | `show` | `show` or `hide` |
 | `MIN_WIDTH` | `2880` | Skip landscape images narrower than this |
 | `CROP_THRESHOLD` | `0` | Share of a work that may be cropped to fill the screen; 0 never crops |
@@ -333,7 +367,8 @@ keys, Enter and Esc.
 
 **Adding a museum:** write a function that lists its works and one that looks
 up a single work in `helper/sources.py`, then add the source to `POOLS`,
-`EXTRA_BUILDERS` and `lookup()`, and to `COLLECTIONS` in `helper/server.py`.
+`EXTRA_BUILDERS`, `subject_ids()` and `lookup()`, and to `COLLECTIONS` in
+`helper/server.py`.
 Do the same in `tv/local.js` for HD mode, and add its name in `tv/main.js`.
 Please respect each museum's terms and space out your requests.
 

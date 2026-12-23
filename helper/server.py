@@ -34,6 +34,7 @@ MEDIA = DATA / "media"
 POOLS = DATA / "pools.tsv"
 POOLS_FAILED = DATA / "pools.failed"
 EXTRAS_TRIED = DATA / "pools.extras-tried"
+SUBJECT_LISTS = DATA / "subjects.json"
 STATE = DATA / "state.json"
 PORT = int(os.environ.get("PORT", 8080))
 # Keep a week of hourly works for offline use (roughly 1-2 GB at 4K)
@@ -63,6 +64,8 @@ DEFAULT_SETTINGS = {
     "collection": os.environ.get("COLLECTION", "all"),
     # show or hide religious scenes (Bible stories, saints, the Virgin...)
     "religious": os.environ.get("RELIGIOUS", "show"),
+    # Type of art: all, landscapes, sea... (see sources.SUBJECTS)
+    "subject": os.environ.get("SUBJECT", "all"),
 }
 settings = dict(DEFAULT_SETTINGS)
 # The TV app's files, served at / so a browser can preview what the TV shows
@@ -73,7 +76,10 @@ STATIC_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; ch
 lock = threading.Lock()
 wake = threading.Event()  # nudges the worker to prepare the next work
 state = {"current": None, "next": None, "changed_at": None}
-worker_status = {"activity": "starting", "last_error": None}
+# notice: something the viewer should know, shown in the TV's settings
+worker_status = {"activity": "starting", "last_error": None, "notice": None}
+# Works per pool and type of art: {"rijks/landscapes": {"built": time, "ids": set}}
+subject_lists = {}
 
 
 # --- State and cache ----------------------------------------------------------
@@ -112,13 +118,18 @@ def update_settings(new, save=True):
         if new["religious"] not in ("show", "hide"):
             raise ValueError("religious must be show or hide")
         clean["religious"] = new["religious"]
+    if "subject" in new:
+        if new["subject"] not in sources.SUBJECTS:
+            raise ValueError(f"subject must be one of {sources.SUBJECTS}")
+        clean["subject"] = new["subject"]
     affects_next = any(clean.get(k, settings[k]) != settings[k]
-                       for k in ("surround", "collection", "religious"))
+                       for k in ("surround", "collection", "religious", "subject"))
     settings.update(clean)
     if save:
         SETTINGS.write_text(json.dumps(settings), encoding="utf-8")
         log.info("settings changed: %s", clean)
     if affects_next:
+        worker_status["notice"] = None
         # The prepared next work no longer fits the settings; prepare it again
         with lock:
             if state.get("next"):
@@ -145,11 +156,13 @@ def load_state():
 
 
 def fits_settings(name):
-    """Whether a prepared work matches the current surround, collection and religious setting."""
+    """Whether a prepared work matches the current settings for what to show and how."""
     meta = entry(name)
     return (meta.get("surround", settings["surround"]) == settings["surround"]
             and meta.get("pool") in COLLECTIONS[settings["collection"]]
-            and not (settings["religious"] == "hide" and meta.get("religious")))
+            and not (settings["religious"] == "hide" and meta.get("religious"))
+            and (settings["subject"] == "all" or name.split("-", 1)[1] in
+                 subject_lists.get(f"{meta.get('pool')}/{settings['subject']}", {}).get("ids", ())))
 
 
 def entry_ready(name):
@@ -230,11 +243,63 @@ def refresh_pools():
     return new
 
 
+def load_subjects():
+    if SUBJECT_LISTS.exists():
+        try:
+            for key, v in json.loads(SUBJECT_LISTS.read_text(encoding="utf-8")).items():
+                subject_lists[key] = {"built": v["built"], "ids": set(v["ids"])}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            log.warning("ignoring unreadable subject lists")
+
+
+def subject_works(rows, pool, subject):
+    """The IDs in a pool that show a subject; built when first needed, then weekly."""
+    key = f"{pool}/{subject}"
+    have = subject_lists.get(key)
+    if have and time.time() - have["built"] < 7 * 86400:
+        return have["ids"]
+    in_pool = {r[1] for r in rows if r[0] == pool}
+    if not in_pool:
+        return set()
+    worker_status["activity"] = f"finding {subject} ({pool})"
+    try:
+        ids = sources.subject_ids(pool, subject) & in_pool
+        if subject != "portraits":
+            # A portrait with a dog or some flowers in it is still a portrait
+            ids -= subject_works(rows, pool, "portraits")
+    except Exception as e:  # an old list beats none while a museum is unreachable
+        log.warning("finding %s in %s failed: %s", subject, pool, e)
+        worker_status["last_error"] = str(e)
+        if have:
+            return have["ids"]
+        raise
+    log.info("found %d %s in %s", len(ids), subject, pool)
+    subject_lists[key] = {"built": time.time(), "ids": ids}
+    tmp = SUBJECT_LISTS.with_suffix(".tmp")
+    tmp.write_text(json.dumps({k: {"built": v["built"], "ids": sorted(v["ids"])}
+                               for k, v in subject_lists.items()}), encoding="utf-8")
+    tmp.replace(SUBJECT_LISTS)
+    return ids
+
+
+def of_subject(rows, subject):
+    """The rows that show a subject, and whether every museum could be asked."""
+    keep, complete = [], True
+    for pool in sorted({r[0] for r in rows}):
+        try:
+            ids = subject_works(rows, pool, subject)
+        except Exception:  # logged above; the other museums still work
+            complete = False
+            continue
+        keep += [r for r in rows if r[0] == pool and r[1] in ids]
+    return keep, complete
+
+
 # --- Preparing a work -------------------------------------------------------
 
 def prepare_one(rows):
     """Fetch, check, compose and encode one random work; return its name."""
-    row = sources.pick(rows)
+    row = sources.pick(rows, by_size=settings["subject"] != "all")
     info = sources.lookup(row)
     if settings["religious"] == "hide" and info["religious"]:
         raise sources.Unsuitable(f"religious subject: {info['title'][:60]}")
@@ -277,6 +342,19 @@ def prepare():
         return None
     wanted = COLLECTIONS[settings["collection"]]
     rows = [r for r in rows if r[0] in wanted] or rows
+    subject = settings["subject"]
+    if subject != "all":
+        rows, complete = of_subject(rows, subject)
+        if not rows:
+            if complete and subject == settings["subject"]:
+                worker_status["notice"] = "This collection has no works of this type"
+            return None
+        # With few works to choose from, don't waste tries on ones already here;
+        # once all of them are, the cached ones simply take turns
+        have = {n.split("-", 1)[1] for n in cached_names()}
+        rows = [r for r in rows if r[1] not in have]
+        if not rows:
+            return None
     for attempt in range(20):
         if attempt:
             time.sleep(1)
@@ -404,7 +482,8 @@ class Handler(BaseHTTPRequestHandler):
         if not name or not entry_ready(name):
             return None
         return {**entry(name), "changed_at": state.get("changed_at"),
-                "next_change": next_change(), "server_time": time.time()}
+                "next_change": next_change(), "server_time": time.time(),
+                "notice": worker_status["notice"]}
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
@@ -424,7 +503,7 @@ class Handler(BaseHTTPRequestHandler):
             })
         if path == "/api/settings":
             return self.send_json({**settings, "intervals": INTERVALS, "surrounds": SURROUNDS,
-                                   "collections": list(COLLECTIONS)})
+                                   "collections": list(COLLECTIONS), "subjects": sources.SUBJECTS})
         if path.startswith("/media/"):
             return self.send_media(path[len("/media/"):])
         static = STATIC / ("index.html" if path == "/" else path.lstrip("/"))
@@ -507,6 +586,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     MEDIA.mkdir(parents=True, exist_ok=True)
     load_settings()
+    load_subjects()
     load_state()
     if not state.get("current"):
         # Fresh start, or the shown work was pruned: show a cached one if any
@@ -514,8 +594,8 @@ def main():
     threading.Thread(target=worker, daemon=True, name="worker").start()
     threading.Thread(target=scheduler, daemon=True, name="scheduler").start()
     log.info("listening on port %d; changing every %d minutes, %s surround, collection %s, "
-             "religious scenes %s", PORT, settings["interval_minutes"], settings["surround"],
-             settings["collection"], settings["religious"])
+             "religious scenes %s, type of art %s", PORT, settings["interval_minutes"], settings["surround"],
+             settings["collection"], settings["religious"], settings["subject"])
     ThreadingHTTPServer(("", PORT), Handler).serve_forever()
 
 

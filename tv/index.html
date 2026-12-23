@@ -55,33 +55,38 @@
     <div class="settings-rows">
       <div class="row" data-key="mode">
         <div class="row-name">Artwork from</div>
-        <div class="row-value"><span class="arrow">‹</span><span class="value"></span><span class="arrow">›</span></div>
+        <div class="row-value"><span class="value"></span><span class="arrow"></span></div>
       </div>
       <div class="row" data-key="collection">
         <div class="row-name">Collection</div>
-        <div class="row-value"><span class="arrow">‹</span><span class="value"></span><span class="arrow">›</span></div>
+        <div class="row-value"><span class="value"></span><span class="arrow"></span></div>
+        <div class="row-note">Applies from the next artwork</div>
+      </div>
+      <div class="row" data-key="subject">
+        <div class="row-name">Type of art</div>
+        <div class="row-value"><span class="value"></span><span class="arrow"></span></div>
         <div class="row-note">Applies from the next artwork</div>
       </div>
       <div class="row" data-key="religious">
         <div class="row-name">Religious scenes</div>
-        <div class="row-value"><span class="arrow">‹</span><span class="value"></span><span class="arrow">›</span></div>
+        <div class="row-value"><span class="value"></span><span class="arrow"></span></div>
         <div class="row-note">Applies from the next artwork</div>
       </div>
       <div class="row" data-key="label">
         <div class="row-name">Artwork label</div>
-        <div class="row-value"><span class="arrow">‹</span><span class="value"></span><span class="arrow">›</span></div>
+        <div class="row-value"><span class="value"></span><span class="arrow"></span></div>
       </div>
       <div class="row" data-key="clock">
         <div class="row-name">Clock</div>
-        <div class="row-value"><span class="arrow">‹</span><span class="value"></span><span class="arrow">›</span></div>
+        <div class="row-value"><span class="value"></span><span class="arrow"></span></div>
       </div>
       <div class="row" data-key="interval">
         <div class="row-name">New artwork every</div>
-        <div class="row-value"><span class="arrow">‹</span><span class="value"></span><span class="arrow">›</span></div>
+        <div class="row-value"><span class="value"></span><span class="arrow"></span></div>
       </div>
       <div class="row" data-key="surround">
         <div class="row-name">Around the artwork</div>
-        <div class="row-value"><span class="arrow">‹</span><span class="value"></span><span class="arrow">›</span></div>
+        <div class="row-value"><span class="value"></span><span class="arrow"></span></div>
         <div class="row-note">Applies from the next artwork</div>
       </div>
       <div class="row" data-key="helper">
@@ -90,13 +95,15 @@
         <div class="row-note">Press OK to edit</div>
       </div>
     </div>
+    <!-- The list of choices for a row, opened with OK -->
+    <div id="menu" role="listbox"></div>
     <div id="settings-status"></div>
     <div class="settings-footer">
       <span class="key">▲</span><span class="key">▼</span>choose
       <span class="sep"></span>
-      <span class="key">◀</span><span class="key">▶</span>change
+      <span class="key">OK</span>select
       <span class="sep"></span>
-      <span class="key">↩</span>close
+      <span class="key">↩</span>back
     </div>
   </div>
 

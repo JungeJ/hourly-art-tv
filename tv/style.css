@@ -306,7 +306,7 @@ body.browser { background: #000; }
   top: 0; right: 0; bottom: 0;
   width: 640px;
   box-sizing: border-box;
-  padding: 56px 64px 44px;
+  padding: 40px 64px 34px;
   background: #141312;
   box-shadow: none;
   transform: translateX(100%);
@@ -322,22 +322,22 @@ body.browser { background: #000; }
   font-family: "Cormorant", Georgia, serif;
   font-style: italic;
   font-weight: 500;
-  font-size: 50px;
-  margin-bottom: 22px;
+  font-size: 46px;
+  margin-bottom: 14px;
   color: #f1ebe1;
 }
 .settings-rows { flex: 1; }
 .row {
   position: relative;
-  padding: 12px 24px 12px 28px;
-  margin: 0 -24px 4px -28px;
+  padding: 11px 24px 11px 28px;
+  margin: 0 -24px 2px -28px;
   border-radius: 12px;
   transition: background 0.25s var(--ease);
 }
 .row::before {
   content: "";
   position: absolute;
-  left: 0; top: 12px; bottom: 12px;
+  left: 0; top: 10px; bottom: 10px;
   width: 3px;
   border-radius: 2px;
   background: #e8c98f;
@@ -354,20 +354,24 @@ body.browser { background: #000; }
   color: rgba(255, 255, 255, 0.55);
 }
 .row-value {
-  margin-top: 6px;
-  font-size: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 4px;
+  font-size: 26px;
   font-weight: 300;
   color: #fff;
 }
+/* A small chevron: this row opens a list */
 .row-value .arrow {
-  display: inline-block;
-  width: 26px;
-  color: rgba(232, 201, 143, 0);
-  transition: color 0.25s var(--ease);
+  width: 9px; height: 9px;
+  margin: -5px 6px 0 0;
+  border: solid rgba(255, 255, 255, 0.35);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+  transition: border-color 0.25s var(--ease);
 }
-.row-value .arrow:last-child { text-align: right; }
-.row.focused .row-value .arrow { color: rgba(232, 201, 143, 0.9); }
-.row-value .value { display: inline-block; min-width: 260px; }
+.row.focused .row-value .arrow { border-color: #e8c98f; }
 .row-note {
   margin-top: 6px;
   font-size: 15px;
@@ -375,6 +379,40 @@ body.browser { background: #000; }
   display: none;
 }
 .row.focused .row-note { display: block; }
+/* The choices of a setting, over the rows below it */
+#menu {
+  position: absolute;
+  z-index: 2;
+  left: 64px; right: 64px;
+  padding: 8px;
+  border-radius: 12px;
+  background: #2a2724;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 0.18s var(--ease);
+}
+#menu.open { visibility: visible; opacity: 1; }
+.option {
+  position: relative;
+  padding: 11px 20px 11px 52px;
+  border-radius: 8px;
+  font-size: 25px;
+  font-weight: 300;
+  line-height: 1.2;
+  color: rgba(255, 255, 255, 0.82);
+}
+.option.focused { background: #e8c98f; color: #1b1712; font-weight: 400; }
+/* A tick, drawn so it doesn't depend on the TV's fonts */
+.option.chosen::before {
+  content: "";
+  position: absolute;
+  left: 23px; top: 15px;
+  width: 7px; height: 14px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
 /* Without the Pi there is no address to set */
 #settings.tv-mode .row[data-key="helper"] { display: none; }
 #helper-input {

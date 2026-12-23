@@ -25,6 +25,9 @@ services:
       # cleveland, vangogh, prints, japanese or european. Can also be
       # changed on the TV.
       COLLECTION: "all"
+      # Type of art: all, landscapes, sea, portraits, stilllife, city or
+      # animals. Also on the TV.
+      SUBJECT: "all"
       # Religious scenes (Bible stories, saints): show or hide. Also on the TV.
       RELIGIOUS: "show"
       # Skip scans narrower than this many pixels (2880 = at most 1.33x upscale)

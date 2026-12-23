@@ -83,6 +83,49 @@ RELIGIOUS_TITLE = re.compile(
     r"apostel\w*|engel\w*|bijbel\w*|vlucht naar egypte)\b", re.I)
 
 
+# Types of art, for the "Type of art" setting. Each museum has its own way of
+# saying what a work shows: the Met has subject tags, the Van Gogh Museum has
+# genres, and for the others the titles are the best guide
+SUBJECTS = ("all", "landscapes", "sea", "portraits", "stilllife", "city", "animals")
+MET_DEPARTMENTS = {"paintings": 11, "japanese": 6, "european": 9}
+MET_SUBJECT_TAGS = {
+    "landscapes": ["Landscapes", "Mountains"],
+    "sea": ["Seascapes", "Ships", "Boats"],
+    "portraits": ["Portraits"],
+    "stilllife": ["Still Life", "Flowers"],
+    "city": ["Cities", "Buildings"],
+    "animals": ["Animals"],
+}
+# The Met tags any horse in the background, so animals go by title as well
+MET_SUBJECT_TITLES = {
+    "animals": ["horse", "horses", "bird", "birds", "dog", "dogs", "cat", "cats", "cattle", "cows", "sheep"],
+}
+RIJKS_SUBJECT_TITLES = {
+    "landscapes": ["landscape", "river", "mountain", "forest"],
+    "sea": ["sea", "ship", "ships", "warship", "boats", "harbour", "beach"],
+    "portraits": ["portrait"],
+    "stilllife": ["still life", "flowers", "vase", "fruit"],
+    "city": ["city", "town", "street", "canal", "church"],
+    "animals": ["cattle", "cows", "horse", "horses", "birds", "dog", "sheep", "cat"],
+}
+VGM_SUBJECT_GENRES = {
+    "landscapes": ["landscape (representation)", "river landscape"],
+    "sea": ["seascape", "coastal landscape", "marine (harbour view)"],
+    "portraits": ["self-portrait", "portrait", "heads"],
+    "stilllife": ["still life"],
+    "city": ["cityscape", "townscape", "street scene"],
+    "animals": ["animal art"],
+}
+CLEVELAND_SUBJECT_TITLES = {k: re.compile(rf"\b({v})\b", re.I) for k, v in {
+    "landscapes": r"landscapes?|rivers?|mountains?|valley|forest|woods|hills|waterfall|meadows?",
+    "sea": r"sea|seascape|ships?|warship|harbou?r|coast|boats?|shore|beach",
+    "portraits": r"portraits?|self-portrait",
+    "stilllife": r"still life|flowers?|bouquet|vase|blossoms?|peon(y|ies)|roses",
+    "city": r"city|town|streets?|church|cathedral|palace|castle|bridge|square",
+    "animals": r"animals?|dogs?|horses?|birds?|cats?|cattle|cows?|sheep|tigers?|cranes?|geese|ducks?",
+}.items()}
+
+
 class Unsuitable(Exception):
     """The work can't be used (not public domain, filtered out, no image)."""
 
@@ -180,29 +223,47 @@ def build_pools():
     return list(dict.fromkeys(rows))
 
 
-def cleveland_ids():
-    """Every CC0 painting with an image at the Cleveland Museum of Art."""
-    skip = 0
+_cleveland_list = {"fetched": 0, "works": []}
+
+
+def cleveland_works():
+    """(id, title) of every CC0 painting with an image; fetched at most once a day."""
+    if time.time() - _cleveland_list["fetched"] < 86400:
+        return _cleveland_list["works"]
+    works, skip = [], 0
     while True:
         q = urllib.parse.urlencode({"type": "Painting", "cc0": 1, "has_image": 1,
-                                    "fields": "id", "limit": 1000, "skip": skip})
-        res = get_json(f"{CLEVELAND_API}?{q}", timeout=120)
+                                    "fields": "id,title", "limit": 1000, "skip": skip})
+        for attempt in range(3):  # these long lists time out now and then
+            try:
+                res = get_json(f"{CLEVELAND_API}?{q}", timeout=120)
+                break
+            except Exception:
+                if attempt == 2:
+                    raise
+                time.sleep(5)
         data = res.get("data")
         if not isinstance(data, list):
             raise ValueError("unexpected Cleveland reply")
-        yield from (str(a["id"]) for a in data)
+        works += [(str(a["id"]), a.get("title") or "") for a in data]
         skip += 1000
         time.sleep(1)
         if not data or skip >= res["info"]["total"]:
-            return
+            _cleveland_list.update(fetched=time.time(), works=works)
+            return works
 
 
-def vangogh_ids():
-    """Every painting by Vincent van Gogh in the Van Gogh Museum's collection."""
+def cleveland_ids(title=None):
+    """The Cleveland Museum of Art's CC0 paintings; with title (a pattern), the matching ones."""
+    return [i for i, t in cleveland_works() if not title or title.search(t)]
+
+
+def vangogh_ids(genre=None):
+    """Every painting by Vincent van Gogh in the Van Gogh Museum's collection, or in one genre."""
     start = 0
     while True:
         q = urllib.parse.urlencode({"q": "", "Type": "painting", "Artist": "Vincent van Gogh",
-                                    "from": start})
+                                    "from": start, **({"Genre": genre} if genre else {})})
         res = get_json(f"{VGM}/en/collection/search?{q}")
         found = list(dict.fromkeys(re.findall(r'href="/en/collection/([A-Za-z0-9]+)"',
                                               res.get("resultsHtml") or "")))
@@ -229,6 +290,26 @@ def build_extras(pools):
         except Exception as e:  # an extra source down doesn't stop the rest
             log.warning("skipping %s for now: %s", pool, e)
     return rows
+
+
+def subject_ids(pool, subject):
+    """The IDs in a museum's collection that show a subject; raises on failure.
+
+    May include works that aren't in the pool; the caller keeps the overlap.
+    """
+    if pool in MET_DEPARTMENTS:
+        searches = ([(tag, "tags") for tag in MET_SUBJECT_TAGS[subject]]
+                    + [(word, "title") for word in MET_SUBJECT_TITLES.get(subject, [])])
+        return {str(i) for q, field in searches for i in met_search_ids(
+            q=q, departmentId=MET_DEPARTMENTS[pool], **{field: "true"},
+            isPublicDomain="true", hasImages="true")}
+    if pool == "rijks":
+        return {i for word in RIJKS_SUBJECT_TITLES[subject] for i in rijks_search(
+            f"{RIJKS_SEARCH}?" + urllib.parse.urlencode(
+                {"type": "painting", "imageAvailable": "true", "title": word}))}
+    if pool == "cleveland":
+        return set(cleveland_ids(CLEVELAND_SUBJECT_TITLES[subject]))
+    return {i for genre in VGM_SUBJECT_GENRES[subject] for i in vangogh_ids(genre)}
 
 
 # --- Looking up one work ----------------------------------------------------
@@ -286,7 +367,10 @@ def rijks_object(oid):
     produced = obj.get("produced_by") or {}
     title = _english([i for i in obj.get("identified_by") or [] if i.get("type") == "Name"])
     artist = _english(produced.get("referred_to_by") or [])
-    date = _english((produced.get("timespan") or {}).get("identified_by") or [])
+    timespan = produced.get("timespan") or {}
+    if isinstance(timespan, list):  # made in stages; the first will do
+        timespan = timespan[0]
+    date = _english(timespan.get("identified_by") or [])
     if RIJKS_TITLE_EXCLUDE.search(title):
         raise Unsuitable("nude by title")
     # The Iconclass subjects are on the separate depicted-image record
@@ -307,14 +391,21 @@ def rijks_object(oid):
     return url, title, artist, date, religious
 
 
-def pick(pools):
+def pick(pools, by_size=False):
     """Return a random (pool, id, artist) row.
 
     First a pool, then, in pools built per artist (the prints), an artist,
     then a work. Each artist gets an equal turn, so the 800 Dürers don't
     crowd out the 19 Canalettos.
+
+    by_size gives pools with under 50 works fewer turns, so a type of art
+    that a museum has little of doesn't keep showing the same few works.
     """
-    pool = random.choice(sorted({r[0] for r in pools}))
+    counts = {}
+    for r in pools:
+        counts[r[0]] = counts.get(r[0], 0) + 1
+    names = sorted(counts)
+    pool = random.choices(names, [min(counts[n], 50) if by_size else 1 for n in names])[0]
     rows = [r for r in pools if r[0] == pool]
     artists = sorted({r[2] for r in rows if r[2]})
     if artists:
@@ -361,7 +452,11 @@ def _meta(page, prop):
 def vangogh_object(oid):
     """Return (image url, title, artist, date, religious) for a Van Gogh Museum work, or raise Unsuitable."""
     page = http_get(f"{VGM}/en/collection/{oid}", timeout=30).decode("utf-8", "replace")
-    artist, _, title = _meta(page, "og:title").partition(" - ")
+    # <title> reads 'Vincent van Gogh - The Potato Eaters - Van Gogh Museum'.
+    # (og:title comes in two layouts, so it can't be relied on)
+    m = re.search(r"<title>([^<]*)</title>", page)
+    heading = re.sub(r" - Van Gogh Museum\s*$", "", html.unescape(m.group(1)).strip()) if m else ""
+    artist, _, title = heading.partition(" - ")
     image = re.search(r"iiif\.micr\.io/([A-Za-z0-9]+)/", _meta(page, "og:image"))
     if not title or not image:
         raise Unsuitable("page without title or image")

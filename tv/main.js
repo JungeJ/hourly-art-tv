@@ -52,6 +52,16 @@
     european: "European prints"
   };
 
+  var SUBJECT_NAMES = {
+    all: "All types",
+    landscapes: "Landscapes",
+    sea: "Sea and ships",
+    portraits: "Portraits",
+    stilllife: "Still lifes and flowers",
+    city: "Cities and buildings",
+    animals: "Animals"
+  };
+
   // The layout is designed for 1920x1080. TVs differ in the page size they
   // give web apps (the Q95T gives 2560x1440), so scale it to fill the screen
   function fitScreen() {
@@ -220,7 +230,14 @@
   // --- Showing an artwork ------------------------------------------------------
 
   function show(item) {
-    if ((shown && item.name === shown.name) || item.name === loading) return;
+    if (item.name === loading) return;
+    if (shown && item.name === shown.name) {
+      // The same artwork, but the next change or a notice may be new
+      shown.next_change = item.next_change;
+      shown.notice = item.notice;
+      if (settingsOpen) renderStatus();
+      return;
+    }
     loading = item.name;
     hideLabel();
 
@@ -458,11 +475,12 @@
     interval: function () { return server ? server.intervals.map(String) : []; },
     surround: function () { return server ? server.surrounds : []; },
     collection: function () { return server && server.collections ? server.collections : []; },
+    subject: function () { return server && server.subjects ? server.subjects : []; },
     religious: function () { return server && server.religious ? ["show", "hide"] : []; }
   };
   // Settings kept on the Pi, by row
   var SERVER_KEYS = { interval: "interval_minutes", surround: "surround", collection: "collection",
-                      religious: "religious" };
+                      religious: "religious", subject: "subject" };
   function current(key) {
     if (key === "mode") return mode;
     if (key === "label") return labelMode;
@@ -471,6 +489,7 @@
     if (key === "surround") return server ? server.surround : "";
     if (key === "collection") return server ? server.collection : "";
     if (key === "religious") return server ? server.religious : "";
+    if (key === "subject") return server ? server.subject : "";
   }
   function describe(key, v) {
     if (key === "label") {
@@ -485,6 +504,10 @@
     }
     if (key === "surround") return SURROUND_NAMES[v] || "—";
     if (key === "collection") return COLLECTION_NAMES[v] || (v ? v : "—");
+    if (key === "subject") {
+      // A helper from before this setting existed doesn't know it
+      return SUBJECT_NAMES[v] || (server && !server.subjects ? "Update the Raspberry Pi first" : "—");
+    }
     if (key === "religious") return v === "hide" ? "Hide" : v === "show" ? "Show" : "—";
     return v;
   }
@@ -509,6 +532,11 @@
     if (lastError) {
       el.className = "problem";
       el.innerHTML = '<span class="dot"></span>' + escapeHtml("Not connected: " + lastError);
+      return;
+    }
+    if (shown && shown.notice) {
+      el.className = "problem";
+      el.innerHTML = '<span class="dot"></span>' + escapeHtml(shown.notice);
       return;
     }
     var text = mode === "tv" ? "Artwork straight from the museums, in HD" : "Connected to the Raspberry Pi";
@@ -541,16 +569,62 @@
 
   function closeSettings() {
     settingsOpen = false;
+    closeMenu();
     $("settings").classList.remove("open");
     $("settings").setAttribute("aria-hidden", "true");
   }
 
+  // --- The drop-down list of a setting ---
+
+  var menu = null; // while open: {key, options, index}
+
+  function openMenu() {
+    var row = rows[focusIndex];
+    var key = row.getAttribute("data-key");
+    var opts = OPTIONS[key] ? OPTIONS[key]() : [];
+    if (!opts.length) return;
+    menu = { key: key, options: opts, index: Math.max(0, opts.indexOf(current(key))) };
+    var el = $("menu");
+    el.innerHTML = opts.map(function (v) {
+      return '<div class="option' + (v === current(key) ? " chosen" : "") + '" role="option">' +
+        escapeHtml(describe(key, v)) + "</div>";
+    }).join("");
+    el.classList.add("open");
+    // Under the row, or higher up where it wouldn't fit on the screen
+    var below = row.offsetTop + row.offsetHeight - 6;
+    el.style.top = Math.max(40, Math.min(below, $("settings").offsetHeight - el.offsetHeight - 40)) + "px";
+    renderMenu();
+  }
+  function renderMenu() {
+    var items = $("menu").children;
+    for (var i = 0; i < items.length; i++) items[i].classList.toggle("focused", i === menu.index);
+  }
+  function closeMenu() {
+    menu = null;
+    $("menu").classList.remove("open");
+  }
+  function menuKey(k) {
+    if (k === KEY.UP) menu.index = Math.max(0, menu.index - 1);
+    else if (k === KEY.DOWN) menu.index = Math.min(menu.options.length - 1, menu.index + 1);
+    else if (k === KEY.ENTER) {
+      var key = menu.key, v = menu.options[menu.index];
+      closeMenu();
+      if (v !== current(key)) choose(key, v);
+      return;
+    } else if (k === KEY.BACK || k === KEY.ESC || k === KEY.LEFT) return closeMenu();
+    renderMenu();
+  }
+
+  // Left and right step through the choices without opening the list
   function change(dir) {
     var key = rows[focusIndex].getAttribute("data-key");
     var opts = OPTIONS[key] ? OPTIONS[key]() : [];
     if (!opts.length) return;
     var i = opts.indexOf(current(key));
-    var v = opts[(i + dir + opts.length) % opts.length];
+    choose(key, opts[(i + dir + opts.length) % opts.length]);
+  }
+
+  function choose(key, v) {
     if (key === "mode") {
       setMode(v);
     } else if (key === "label") {
@@ -568,12 +642,13 @@
       saveTimer = setTimeout(function () {
         request("POST", "/api/settings", {
           interval_minutes: server.interval_minutes, surround: server.surround,
-          collection: server.collection, religious: server.religious
+          collection: server.collection, religious: server.religious, subject: server.subject
         }).then(function (s) {
           server.interval_minutes = s.interval_minutes;
           server.surround = s.surround;
           server.collection = s.collection;
           server.religious = s.religious;
+          server.subject = s.subject;
           renderSettings();
           refresh(); // pick up the new change time
         }, function (e) { lastError = e.message; renderSettings(); });
@@ -645,13 +720,14 @@
         return; // other keys go to the text field
       }
       e.preventDefault();
+      if (menu) return menuKey(k);
       if (k === KEY.UP) focusIndex = Math.max(0, focusIndex - 1);
       else if (k === KEY.DOWN) focusIndex = Math.min(rows.length - 1, focusIndex + 1);
       else if (k === KEY.LEFT) return change(-1);
       else if (k === KEY.RIGHT) return change(1);
       else if (k === KEY.ENTER) {
         if (rows[focusIndex].getAttribute("data-key") === "helper") return startEditing();
-        return change(1);
+        return openMenu();
       } else if (k === KEY.BACK || k === KEY.ESC) return closeSettings();
       return renderSettings();
     }
@@ -691,6 +767,8 @@
   showSplash("connecting");
   refresh();
   setInterval(refresh, POLL_MS);
+  // Keep the status line in the settings up to date
+  setInterval(function () { if (settingsOpen) refresh(); }, 5000);
   if (pref("hintSeen", "") !== "yes") {
     setTimeout(showHint, 2500);
     setPref("hintSeen", "yes");
