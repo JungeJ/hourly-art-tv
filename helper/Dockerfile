@@ -1,4 +1,4 @@
-# Build from the repository root: docker compose build (see docker-compose.yml)
+# Build from the repository root, see docker-compose.build.yml
 FROM python:3.12-slim-bookworm
 
 # Debian's ffmpeg includes libx265 with 10-bit (Main10) support
@@ -11,7 +11,8 @@ RUN pip install --no-cache-dir -r /app/helper/requirements.txt
 
 COPY helper/*.py /app/helper/
 COPY tv/index.html tv/main.js tv/local.js tv/nga.js tv/posters.js tv/style.css tv/icon.png /app/tv/
-COPY tv/fonts/*.ttf /app/tv/fonts/
+COPY tv/fonts/ /app/tv/fonts/
+COPY LICENSE LICENSE-hourly-art /app/
 
 WORKDIR /app/helper
 ENV DATA_DIR=/data PORT=8080 PYTHONUNBUFFERED=1

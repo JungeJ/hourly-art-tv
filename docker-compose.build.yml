@@ -1,0 +1,8 @@
+# Builds the helper from this folder instead of downloading the ready-made image:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+services:
+  hourly-art:
+    image: hourly-art-tv:local
+    build:
+      context: .
+      dockerfile: helper/Dockerfile

@@ -1,0 +1,91 @@
+# Builds the helper's image for the Raspberry Pi (arm64) and regular PCs
+# (amd64), tests both and publishes them as ghcr.io/jungej/hourly-art-tv.
+# Runs for every version tag, or by hand with a version number.
+name: Helper image
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to publish, such as 1.2.0
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: helper/Dockerfile
+          load: true
+          tags: helper:test
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,scope=${{ matrix.arch }},mode=max
+      - name: The image can make 4K 10-bit video
+        run: |
+          docker run --rm helper:test ffmpeg -v error -f lavfi -i testsrc2=s=3840x2160:r=1:d=2 \
+            -c:v libx265 -preset ultrafast -pix_fmt yuv420p10le -f null -
+      - name: The helper starts and has all its files
+        run: |
+          docker run -d --name helper -p 8095:8080 helper:test
+          for i in $(seq 30); do curl -fs localhost:8095/api/status && break; sleep 1; done
+          curl -fs localhost:8095/api/settings | grep -q '"posters"'
+          for f in "" main.js local.js nga.js posters.js style.css icon.png fonts/Inter.ttf; do
+            curl -fs -o /dev/null "localhost:8095/$f" || { echo "missing: /$f"; exit 1; }
+          done
+      - if: failure()
+        run: docker logs helper
+
+  publish:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}},value=${{ inputs.version || github.ref_name }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ inputs.version || github.ref_name }}
+            type=raw,value=latest
+          labels: |
+            org.opencontainers.image.title=Hourly Art helper
+            org.opencontainers.image.licenses=PolyForm-Noncommercial-1.0.0
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: helper/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          cache-from: |
+            type=gha,scope=amd64
+            type=gha,scope=arm64
