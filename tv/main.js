@@ -86,7 +86,7 @@
     return DEFAULT_HELPER;
   }
   function normalise(addr) {
-    addr = String(addr || "").trim().replace(/\/+$/, "");
+    addr = String(addr || "").replace(/\s+/g, "").replace(/,/g, ".").replace(/\/+$/, "");
     if (!addr) return "";
     if (!/^https?:\/\//.test(addr)) addr = "http://" + addr;
     if (!/:\d+$/.test(addr)) addr += ":8095";
@@ -529,7 +529,7 @@
   function openSettings() {
     settingsOpen = true;
     $("hint").classList.remove("visible");
-    $("helper-input").value = HELPER.replace(/^http:\/\//, "").replace(/:8095$/, "");
+    showAddress();
     $("settings").classList.add("open");
     $("settings").setAttribute("aria-hidden", "false");
     renderSettings();
@@ -541,7 +541,6 @@
 
   function closeSettings() {
     settingsOpen = false;
-    $("helper-input").blur();
     $("settings").classList.remove("open");
     $("settings").setAttribute("aria-hidden", "true");
   }
@@ -602,28 +601,38 @@
     }, function () { renderSettings(); });
   }
 
-  function editHelper(done) {
-    var input = $("helper-input");
-    if (!done) {
-      input.focus();
-      return;
-    }
-    input.blur();
-    var addr = normalise(input.value);
-    if (addr && addr !== HELPER) {
+  function showAddress() {
+    $("helper-input").value = HELPER.replace(/^http:\/\//, "").replace(/:8095$/, "");
+  }
+
+  // TV keyboards close in different ways (Done, OK, Back, or just losing
+  // focus). All of them save the address; only Cancel keeps the old one
+  var editing = false;
+  function startEditing() {
+    editing = true;
+    $("helper-input").focus();
+  }
+  function endEditing(save) {
+    if (!editing) return;
+    editing = false;
+    var addr = normalise($("helper-input").value);
+    $("helper-input").blur();
+    if (save && addr) {
       HELPER = addr;
       setPref("helper", addr);
-      shown = null;
-      lastError = null;
-      refresh();
+      setMode(mode); // connect again
     }
+    showAddress();
     renderSettings();
   }
+  $("helper-input").addEventListener("input", function () { editing = true; });
+  $("helper-input").addEventListener("blur", function () { endEditing(true); });
 
   // --- Keys -------------------------------------------------------------------------
 
   var KEY = { LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, ENTER: 13, BACK: 10009, ESC: 27,
-              INFO: 457, RED: 403, CH_UP: 427 };
+              INFO: 457, RED: 403, CH_UP: 427,
+              DONE: 65376, CANCEL: 65385 }; // the TV's on-screen keyboard
 
   document.addEventListener("keydown", function (e) {
     var k = e.keyCode;
@@ -631,8 +640,8 @@
 
     if (settingsOpen) {
       if (inputFocused) {
-        if (k === KEY.ENTER) { editHelper(true); e.preventDefault(); }
-        else if (k === KEY.BACK || k === KEY.ESC) { $("helper-input").blur(); e.preventDefault(); }
+        if (k === KEY.ENTER || k === KEY.DONE || k === KEY.BACK) { endEditing(true); e.preventDefault(); }
+        else if (k === KEY.CANCEL || k === KEY.ESC) { endEditing(false); e.preventDefault(); }
         return; // other keys go to the text field
       }
       e.preventDefault();
@@ -641,7 +650,7 @@
       else if (k === KEY.LEFT) return change(-1);
       else if (k === KEY.RIGHT) return change(1);
       else if (k === KEY.ENTER) {
-        if (rows[focusIndex].getAttribute("data-key") === "helper") return editHelper(false);
+        if (rows[focusIndex].getAttribute("data-key") === "helper") return startEditing();
         return change(1);
       } else if (k === KEY.BACK || k === KEY.ESC) return closeSettings();
       return renderSettings();

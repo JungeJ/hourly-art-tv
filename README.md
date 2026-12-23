@@ -57,8 +57,8 @@ You can switch modes at any time in the app's settings.
   others have been tested. Reports are welcome.
 - **Helper:** tested on a Raspberry Pi 5. Another computer that runs Docker
   should work too.
-- **HD mode is new.** It has been tested in a desktop browser, and its
-  building blocks on the Q95T, but not yet for long periods on a TV.
+- **HD mode is new.** It works on the Q95T, but it hasn't been tested for long
+  periods or on other TVs yet.
 
 ## Part 1: Install the 4K helper (optional)
 
@@ -182,8 +182,9 @@ choose *Run As → Tizen Web Application*.
   take a few minutes while the TV gathers the list of works.
 - **With the helper:** if you set its address in step 5, the first artwork
   appears once the Pi has one ready. Otherwise press ▲, set **Artwork from**
-  to **Raspberry Pi**, then go down to **Raspberry Pi address**, press OK and
-  type it.
+  to **Raspberry Pi**, then go down to **Raspberry Pi address**, press OK,
+  type it (for example `192.168.1.50`; the port is added for you) and choose
+  **Done**.
 
 ### 8. Make it feel like Ambient Mode
 
@@ -219,7 +220,7 @@ In the settings, ▲ ▼ choose a row and ◀ ▶ change it.
 | Clock | On or off |
 | New artwork every | 15 or 30 minutes, 1, 2, 3 or 6 hours |
 | Around the artwork | Blurred artwork, gallery mat or solid colour |
-| Raspberry Pi address | Press OK to edit (hidden in HD mode) |
+| Raspberry Pi address | Press OK to edit, then Done to save. Add a port only if it isn't 8095 (hidden in HD mode) |
 
 ### Collections
 
