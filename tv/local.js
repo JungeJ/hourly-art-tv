@@ -8,6 +8,9 @@
  *
  *   GET  /api/current   the artwork to show, or a 503 while preparing one
  *   POST /api/next      skip to another artwork
+ *   GET  /api/catalogue?collection=&subject=  the works to choose from
+ *   GET  /api/work?id=  title, artist and preview of one of them
+ *   POST /api/show      show a chosen work
  *   GET  /api/settings  interval, surround, collection, religious, subject
  *   POST /api/settings  change them
  *
@@ -338,8 +341,20 @@ window.LocalArt = (function () {
     }
   };
 
+  // One at a time per list, as the slideshow and the catalogue may both ask
+  var building = {};
+  function once(key, build) {
+    if (!building[key]) {
+      var done = function () { delete building[key]; };
+      building[key] = build();
+      building[key].then(done, done);
+    }
+    return building[key];
+  }
+
   // A pool's work list, built the first time it's needed and then weekly
-  async function pool(name) {
+  function pool(name) { return once("pool." + name, function () { return buildPool(name); }); }
+  async function buildPool(name) {
     var cached = load("pool." + name, null);
     var fresh = cached && Date.now() - cached.t < POOL_DAYS * 86400000;
     if (fresh && cached.rows.length) return cached.rows;
@@ -360,7 +375,10 @@ window.LocalArt = (function () {
 
   // The works in a pool that show a subject, as {id: true}; built when first
   // needed and then weekly, like the work lists
-  async function subjectWorks(name, subject) {
+  function subjectWorks(name, subject) {
+    return once("subject." + name + "." + subject, function () { return findSubject(name, subject); });
+  }
+  async function findSubject(name, subject) {
     var key = "subject." + name + "." + subject;
     var cached = load(key, null);
     if (!(cached && Date.now() - cached.t < POOL_DAYS * 86400000)) {
@@ -755,10 +773,11 @@ window.LocalArt = (function () {
 
   function median(vals) { vals.sort(function (a, b) { return a - b; }); return vals[vals.length >> 1]; }
 
-  async function compose(img, surround, allowPortrait) {
+  // chosen: the viewer picked this work, so nothing is rejected
+  async function compose(img, surround, allowPortrait, chosen) {
     var w0 = img.naturalWidth, h0 = img.naturalHeight, portrait = w0 < h0;
-    if (portrait && !allowPortrait) throw unsuitable("portrait (" + w0 + "x" + h0 + ")");
-    if ((portrait ? h0 : w0) < (portrait ? H : MIN_WIDTH)) throw unsuitable("too small (" + w0 + "x" + h0 + ")");
+    if (portrait && !allowPortrait && !chosen) throw unsuitable("portrait (" + w0 + "x" + h0 + ")");
+    if (!chosen && (portrait ? h0 : w0) < (portrait ? H : MIN_WIDTH)) throw unsuitable("too small (" + w0 + "x" + h0 + ")");
     if (portrait) surround = "mat";
 
     var top = stripTop(img);
@@ -768,7 +787,7 @@ window.LocalArt = (function () {
     smc.drawImage(img, src.sx, src.sy, src.sw, src.sh, 0, 0, 200, 200);
     var d = smc.getImageData(0, 0, 200, 200).data, s = 0;
     for (var i = 0; i < d.length; i += 4) s += sat(d[i], d[i + 1], d[i + 2]);
-    if (s / (d.length / 4) < MIN_SATURATION) throw unsuitable("black and white");
+    if (!chosen && s / (d.length / 4) < MIN_SATURATION) throw unsuitable("black and white");
 
     // The median colour of the edges the bars will touch
     var r = src.sw / src.sh, R = W / H;
@@ -824,7 +843,7 @@ window.LocalArt = (function () {
     status = "preparing " + info.caption;
     var surround = settings.surround;
     var img = await loadImg(info.url);
-    var layout = await compose(img, surround, !!PORTRAIT_POOLS[info.pool]);
+    var layout = await compose(img, surround, !!PORTRAIT_POOLS[info.pool], info.chosen);
     var image = await toURL(layout.frame);
     return Object.assign({}, info, {
       image: image, fill: layout.fill, tones: layout.tones, source_size: layout.source_size,
@@ -901,7 +920,7 @@ window.LocalArt = (function () {
     if (current && current !== item) release(current);
     current = item;
     var keep = {};
-    ["name", "pool", "url", "title", "artist", "date", "caption", "religious", "subject", "changed_at"]
+    ["name", "pool", "url", "title", "artist", "date", "caption", "religious", "subject", "changed_at", "chosen", "museum"]
       .forEach(function (k) { keep[k] = item[k]; });
     save("current", keep);
   }
@@ -911,6 +930,14 @@ window.LocalArt = (function () {
     var t = new Date(now * 1000);
     var midnight = new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime() / 1000;
     return midnight + (Math.floor((now - midnight) / step) + 1) * step;
+  }
+
+  // When this artwork makes way. A chosen one stays for at least half an
+  // interval, also when it was chosen just before a change
+  function changeOf(item, now) {
+    var step = settings.interval_minutes * 60, t = nextChange(now);
+    while (item.chosen && t - item.changed_at < step / 2) t += step;
+    return t;
   }
 
   function advance() {
@@ -930,10 +957,134 @@ window.LocalArt = (function () {
                 "source_size", "changed_at"];
     var out = {};
     keys.forEach(function (k) { out[k] = item[k]; });
-    out.next_change = nextChange(now);
+    out.next_change = changeOf(item, now);
     out.server_time = now;
     out.notice = notice;
+    out.choice = publicChoice();
     return out;
+  }
+
+  // --- The catalogue: choosing an artwork ---------------------------------------
+
+  var choice = null;      // picked but not on screen yet: {id, title, state}
+  var works = {};         // details by id, for as long as the app runs
+  var lists = {};         // work lists by "pool" or "pool.subject"
+  var listFailed = {};    // when getting one last failed
+
+  function publicChoice() { return choice && { id: choice.id, title: choice.title, state: choice.state }; }
+
+  // A small version of a work's image
+  function thumbURL(url) {
+    return url.replace("/original/", "/web-large/")
+      .replace(/_print\.(jpe?g)$/, "_web.$1")
+      .replace(/\/full\/!\d+,\d+\//, "/full/!480,480/");
+  }
+
+  // Mixed, but in the same order every time
+  function shuffleKey(id) {
+    var h = 2166136261;
+    for (var i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 16777619);
+    h = Math.imul(h ^ (h >>> 15), 2246822507);
+    return (h ^ (h >>> 13)) >>> 0;
+  }
+
+  // What's known so far; the rest is fetched meanwhile
+  function catalogue(collection, subject) {
+    var pending = false, rows = [];
+    // The lists that come with the app are instant, so get those first
+    var pools = (COLLECTIONS[collection] || POOLS).slice().sort(function (a, b) {
+      return (b === "nga" || b === "posters") - (a === "nga" || a === "posters");
+    });
+    pools.forEach(function (name) {
+      var key = name + "." + subject;
+      if (!lists[key]) {
+        if (Date.now() - (listFailed[key] || 0) < 600000) return;
+        pending = true;
+        getList(name, subject, key);
+        return;
+      }
+      rows.push(lists[key]);
+    });
+    var out = [], longest = Math.max.apply(null, [0].concat(rows.map(function (r) { return r.length; })));
+    for (var n = 0; n < longest; n++) {
+      for (var p = 0; p < rows.length; p++) if (n < rows[p].length) out.push(rows[p][n]);
+    }
+    return { works: out, pending: pending };
+  }
+
+  function getList(name, subject, key) {
+    once("list." + key, async function () {
+      try {
+        var rows = await pool(name);
+        if (subject !== "all") {
+          var of = await subjectWorks(name, subject);
+          rows = rows.filter(function (r) { return of[r[0]]; });
+        }
+        lists[key] = rows.map(function (r) { return { id: name + "/" + r[0], k: shuffleKey(r[0]) }; })
+          .sort(function (a, b) { return a.k - b.k; })
+          .map(function (r) { return r.id; });
+      } catch (e) {
+        console.warn("no list of " + key, e);
+        listFailed[key] = Date.now();
+      }
+    });
+  }
+
+  async function rowOf(id) {
+    var cut = id.indexOf("/"), name = id.slice(0, cut), oid = id.slice(cut + 1);
+    var row = (await pool(name)).filter(function (r) { return r[0] === oid; })[0];
+    if (!row) throw fail(404, "no such artwork");
+    return { pool: name, id: oid, artist: row[1] };
+  }
+
+  // Bursts to the Met get an address blocked, so its requests are spaced out
+  var metNext = 0;
+  async function details(id) {
+    if (!works[id]) {
+      var row = await rowOf(id);
+      if (MET_DEPARTMENTS[row.pool]) {
+        var at = Math.max(Date.now(), metNext);
+        metNext = at + 500;
+        await sleep(at - Date.now());
+      }
+      try {
+        var info = await lookup(row);
+        works[id] = { id: id, info: info, title: info.title, artist: info.artist, date: info.date,
+                      pool: info.pool, museum: info.museum, thumb: thumbURL(info.url), religious: info.religious };
+      } catch (e) {
+        if (!e.unsuitable && !/replied 404/.test(e.message)) throw fail(502, e.message);
+        works[id] = { id: id, skip: true };
+      }
+    }
+    var d = works[id];
+    return d.religious && settings.religious === "hide" ? { id: id, skip: true } : d;
+  }
+
+  async function choose(id) {
+    var d = await details(id);
+    if (d.skip) throw fail(400, "this artwork can't be shown");
+    if (current && current.name === d.info.name) {
+      choice = null;
+      current.chosen = true;
+      current.changed_at = Date.now() / 1000;
+      setCurrent(current);
+      return describe(current);
+    }
+    var mine = choice = { id: id, title: d.title, state: "preparing" };
+    prepareOne(Object.assign({}, d.info, { chosen: true })).then(function (item) {
+      if (choice !== mine) return release(item);  // the viewer moved on
+      item.changed_at = Date.now() / 1000;
+      choice = null;
+      if (next && next.name === item.name) { release(next); next = null; }
+      setCurrent(item);
+      work();
+      if (api.onChange) api.onChange();
+    }, function (e) {
+      console.warn("couldn't show the chosen artwork", e);
+      mine.state = "failed";
+      if (api.onChange) api.onChange();
+    });
+    return current ? describe(current) : { choice: publicChoice() };
   }
 
   function fail(statusCode, message) {
@@ -950,7 +1101,8 @@ window.LocalArt = (function () {
 
   function getSettings() {
     return Object.assign({}, settings, { intervals: INTERVALS, surrounds: SURROUNDS,
-                                         collections: Object.keys(COLLECTIONS), subjects: SUBJECTS });
+                                         collections: Object.keys(COLLECTIONS), subjects: SUBJECTS,
+                                         catalogue: true });
   }
 
   function updateSettings(body) {
@@ -979,16 +1131,26 @@ window.LocalArt = (function () {
       if (on) work();
     },
     request: function (method, path, body) {
+      var args = {};
+      (path.split("?")[1] || "").split("&").forEach(function (p) {
+        var kv = p.split("=");
+        args[kv[0]] = decodeURIComponent(kv[1] || "");
+      });
+      path = path.split("?")[0];
+      if (path === "/api/catalogue") return Promise.resolve(catalogue(args.collection, args.subject || "all"));
+      if (path === "/api/work") return details(args.id);
+      if (path === "/api/show" && method === "POST") return choose(body.id);
       if (path === "/api/settings") {
         return Promise.resolve(method === "POST" ? updateSettings(body || {}) : getSettings());
       }
       if (path === "/api/next" && method === "POST") {
+        choice = null;  // the viewer moved on
         if (advance()) return Promise.resolve(describe(current));
         work();
         return Promise.reject(waiting());
       }
       if (path === "/api/current") {
-        if (current && Date.now() / 1000 >= nextChange(current.changed_at)) advance();
+        if (current && Date.now() / 1000 >= changeOf(current, current.changed_at)) advance();
         work();
         if (current) return Promise.resolve(describe(current));
         return Promise.reject(waiting());

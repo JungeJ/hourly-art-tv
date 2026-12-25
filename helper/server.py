@@ -3,6 +3,9 @@
 Endpoints
   GET  /api/current   the artwork to show now, as JSON
   POST /api/next      switch to the next artwork straight away
+  GET  /api/catalogue?collection=&subject=  the works to choose from (ids)
+  GET  /api/work?id=  title, artist and preview of one of them
+  POST /api/show      show a chosen work: {"id": ...}
   GET  /api/settings  change interval, surround style and collection
   POST /api/settings  update them (JSON body; changes apply from the next work)
   GET  /api/status    pools, cache and worker state, for troubleshooting
@@ -19,10 +22,12 @@ import shutil
 import tempfile
 import threading
 import time
+import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import catalogue
 import frames
 import sources
 
@@ -35,6 +40,7 @@ POOLS = DATA / "pools.tsv"
 POOLS_FAILED = DATA / "pools.failed"
 EXTRAS_TRIED = DATA / "pools.extras-tried"
 SUBJECT_LISTS = DATA / "subjects.json"
+DETAILS = DATA / "details.jsonl"
 STATE = DATA / "state.json"
 PORT = int(os.environ.get("PORT", 8080))
 # Keep a week of hourly works for offline use (roughly 1-2 GB at 4K)
@@ -77,11 +83,16 @@ STATIC_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; ch
 
 lock = threading.Lock()
 wake = threading.Event()  # nudges the worker to prepare the next work
-state = {"current": None, "next": None, "changed_at": None}
+# chosen: the viewer picked the current work from the catalogue
+state = {"current": None, "next": None, "changed_at": None, "chosen": False}
+# A work picked from the catalogue that isn't ready yet: {id, title, state: preparing
+# or failed, row}, and preview once its picture can be shown while the 4K clip is made
+choice = None
 # notice: something the viewer should know, shown in the TV's settings
 worker_status = {"activity": "starting", "last_error": None, "notice": None}
 # Works per pool and type of art: {"rijks/landscapes": {"built": time, "ids": set}}
 subject_lists = {}
+subjects_lock = threading.RLock()
 
 
 # --- State and cache ----------------------------------------------------------
@@ -199,6 +210,18 @@ def read_pools():
     return rows
 
 
+_rows = {"mtime": None, "rows": [], "by_id": {}}
+
+
+def current_rows():
+    """The work list, read again only when it changed; and the same by id."""
+    mtime = POOLS.stat().st_mtime if POOLS.exists() else None
+    if mtime != _rows["mtime"]:
+        rows = read_pools()
+        _rows.update(mtime=mtime, rows=rows, by_id={f"{r[0]}/{r[1]}": r for r in rows})
+    return _rows["rows"], _rows["by_id"]
+
+
 def age_days(path):
     return (time.time() - path.stat().st_mtime) / 86400 if path.exists() else float("inf")
 
@@ -258,6 +281,11 @@ def load_subjects():
 
 def subject_works(rows, pool, subject):
     """The IDs in a pool that show a subject; built when first needed, then weekly."""
+    with subjects_lock:  # the worker and the catalogue may both ask
+        return _subject_works(rows, pool, subject)
+
+
+def _subject_works(rows, pool, subject):
     key = f"{pool}/{subject}"
     have = subject_lists.get(key)
     if have and time.time() - have["built"] < 7 * 86400:
@@ -299,6 +327,103 @@ def of_subject(rows, subject):
     return keep, complete
 
 
+# --- The catalogue ----------------------------------------------------------
+
+subjects_failed = {}   # "pool/subject" -> when finding them last failed
+subjects_finding = set()
+
+
+def catalogue_ids(collection, subject):
+    """(ids, whether more are on their way) for the works in a collection of a type."""
+    rows, _ = current_rows()
+    rows = [r for r in rows if r[0] in COLLECTIONS[collection]]
+    pending = not rows and age_days(POOLS_FAILED) >= 1
+    if subject != "all":
+        found, missing = [], []
+        for pool in sorted({r[0] for r in rows}):
+            key = f"{pool}/{subject}"
+            have = subject_lists.get(key)
+            if have:
+                found += [r for r in rows if r[0] == pool and r[1] in have["ids"]]
+            elif time.time() - subjects_failed.get(key, 0) > 600:
+                missing.append(pool)
+        if missing:
+            pending = True
+            find_subjects(missing, subject)
+        rows = found
+    return catalogue.arrange(rows), pending
+
+
+def find_subjects(pools, subject):
+    """Ask the museums which works are of a type, without keeping the viewer waiting."""
+    with lock:
+        todo = [p for p in pools if f"{p}/{subject}" not in subjects_finding]
+        subjects_finding.update(f"{p}/{subject}" for p in todo)
+
+    def find(pool):
+        key = f"{pool}/{subject}"
+        try:
+            subject_works(current_rows()[0], pool, subject)
+        except Exception:  # logged there; the other museums still work
+            subjects_failed[key] = time.time()
+        finally:
+            with lock:
+                subjects_finding.discard(key)
+
+    def run():
+        # The lists that come with the app are instant, so do those first
+        for pool in sorted(todo, key=lambda p: p not in ("nga", "posters")):
+            find(pool)
+    if todo:
+        threading.Thread(target=run, daemon=True, name="subjects").start()
+
+
+def choose(wid):
+    """Show a work from the catalogue: now if it's ready, else as soon as it is."""
+    global choice
+    row = current_rows()[1].get(wid)
+    if not row:
+        raise ValueError("this artwork is no longer in the list")
+    d = catalogue.details(row)
+    if d.get("skip"):
+        raise ValueError("this artwork can't be shown")
+    name = sources.work_name(row[0], row[1])
+    if entry_ready(name):
+        choice = None
+        show_now(name)
+    else:
+        choice = {"id": wid, "title": d["title"], "state": "preparing", "row": row}
+        wake.set()
+
+
+def show_now(name):
+    with lock:
+        os.utime(MEDIA / f"{name}.json")  # as new, so it's kept in the cache
+        state.update(current=name, changed_at=time.time(), chosen=True)
+        if state.get("next") == name:
+            state["next"] = None
+        save_state()
+        log.info("now showing, as chosen: %s", entry(name)["caption"])
+    wake.set()
+
+
+def prepare_choice():
+    """Prepare the work the viewer chose and show it, unless they moved on."""
+    global choice
+    c = choice
+    worker_status["activity"] = f"looking for {c['title']}"
+    try:
+        info = sources.lookup(c["row"])
+        if not entry_ready(info["name"]):
+            prepare_work(info, chosen=c)
+        if choice is c:
+            show_now(info["name"])
+            choice = None
+    except Exception as e:  # network errors, broken images
+        log.warning("preparing the chosen %s failed: %s", c["id"], e, exc_info=True)
+        c["state"] = "failed"
+
+
 # --- Preparing a work -------------------------------------------------------
 
 def prepare_one(rows):
@@ -310,6 +435,16 @@ def prepare_one(rows):
     name = info["name"]
     if entry_ready(name) or name in (state.get("current"), state.get("next")):
         raise sources.Unsuitable("already cached")
+    return prepare_work(info)
+
+
+def prepare_work(info, chosen=None):
+    """Fetch, compose and encode a work; return its name.
+
+    chosen: the viewer's choice this is for. It gets a preview as soon as the
+    picture is composed, as encoding takes a while.
+    """
+    name = info["name"]
     surround = settings["surround"]
     with tempfile.TemporaryDirectory(dir=DATA) as tmp:
         src = os.path.join(tmp, "src")
@@ -317,22 +452,26 @@ def prepare_one(rows):
         png = os.path.join(tmp, "frame.png")
         jpg_tmp = os.path.join(tmp, "frame.jpg")
         layout = frames.compose(src, jpg_tmp, png, surround=surround,
-                                allow_portrait=info["pool"] in sources.PORTRAIT_POOLS)
+                                allow_portrait=info["pool"] in sources.PORTRAIT_POOLS,
+                                chosen=bool(chosen))
         os.remove(src)
+        shutil.move(jpg_tmp, MEDIA / f"{name}.jpg")
+        meta = {
+            "name": name, "pool": info["pool"], "museum": info.get("museum", ""), "caption": info["caption"],
+            "title": info["title"], "artist": info["artist"] or "unknown", "date": info["date"],
+            "credit": info["caption"].split(" — ", 1)[1] if " — " in info["caption"] else "",
+            "source_url": info["url"], "surround": surround,
+            "religious": info["religious"], **layout,
+        }
+        if chosen:
+            chosen["preview"] = {**meta, "image": f"/media/{name}.jpg"}
         worker_status["activity"] = f"encoding 4K clip of {info['caption']}"
         started = time.time()
         mp4_tmp = os.path.join(tmp, "frame.mp4")
         profile = frames.encode(png, mp4_tmp)
         log.info("encoded %s (%s) in %.0fs", name, profile, time.time() - started)
-        shutil.move(jpg_tmp, MEDIA / f"{name}.jpg")
         shutil.move(mp4_tmp, MEDIA / f"{name}.mp4")
-    meta = {
-        "name": name, "pool": info["pool"], "museum": info.get("museum", ""), "caption": info["caption"],
-        "title": info["title"], "artist": info["artist"] or "unknown", "date": info["date"],
-        "credit": info["caption"].split(" — ", 1)[1] if " — " in info["caption"] else "",
-        "source_url": info["url"], "hevc_profile": profile, "surround": surround,
-        "religious": info["religious"], **layout,
-    }
+    meta["hevc_profile"] = profile
     # Written last: a work counts as ready once its JSON exists
     (MEDIA / f"{name}.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
     return name
@@ -362,6 +501,8 @@ def prepare():
     for attempt in range(20):
         if attempt:
             time.sleep(1)
+        if choice and choice["state"] == "preparing":
+            return None  # what the viewer chose goes first
         worker_status["activity"] = f"looking for an artwork (try {attempt + 1})"
         try:
             name = prepare_one(rows)
@@ -395,6 +536,7 @@ def advance():
         if new:
             state["current"] = new
             state["changed_at"] = time.time()
+            state["chosen"] = False
             state["next"] = None
             save_state()
             log.info("now showing: %s", entry(new)["caption"])
@@ -408,13 +550,24 @@ def next_change(now=None):
     step = settings["interval_minutes"] * 60
     local = dt.datetime.fromtimestamp(now).astimezone()
     midnight = local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-    return midnight + ((now - midnight) // step + 1) * step
+    change = midnight + ((now - midnight) // step + 1) * step
+    # A chosen work stays for at least half an interval, also when it was
+    # chosen just before a change
+    if state.get("chosen") and state.get("changed_at"):
+        while change - state["changed_at"] < step / 2:
+            change += step
+    return change
 
 
 def worker():
     """Keep a next work prepared, so the change itself is instant."""
     while True:
         wake.clear()
+        if choice and choice["state"] == "preparing":
+            prepare_choice()
+            with lock:
+                prune_cache()
+            continue
         if not state.get("next"):
             name = prepare()
             if name and state.get("current") and not fits_settings(name):
@@ -445,14 +598,25 @@ def worker():
 def scheduler():
     while True:
         target = next_change()
-        # Re-read the target as we wait: the interval may change meanwhile
+        # Re-read the target as we wait: the interval may change meanwhile, or
+        # the viewer may choose an artwork
         while (left := target - time.time()) > 0:
-            time.sleep(min(left, 15))
-            target = min(target, next_change())
+            time.sleep(min(left, 5))
+            just_chosen = state.get("chosen") and time.time() - state["changed_at"] < 15
+            if time.time() < target or just_chosen:
+                target = next_change()
+        if choice and choice["state"] == "preparing":
+            time.sleep(2)  # what the viewer chose is about to take over
+            continue
         advance()
 
 
 # --- HTTP -------------------------------------------------------------------
+
+def public_choice():
+    c = choice
+    return {k: c[k] for k in ("id", "title", "state", "preview") if k in c} if c else None
+
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "hourly-art-helper/1.0"
@@ -481,13 +645,46 @@ class Handler(BaseHTTPRequestHandler):
         self.cors()
         self.end_headers()
 
+    def query(self):
+        return dict(urllib.parse.parse_qsl(self.path.partition("?")[2]))
+
+    def read_json(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > 10000:
+            raise ValueError("body too large")
+        new = json.loads(self.rfile.read(length) or b"{}")
+        if not isinstance(new, dict):
+            raise ValueError("expected a JSON object")
+        return new
+
+    def send_catalogue(self):
+        q = self.query()
+        collection, subject = q.get("collection", "all"), q.get("subject", "all")
+        if collection not in COLLECTIONS or subject not in sources.SUBJECTS:
+            return self.send_json({"error": "unknown collection or type of art"}, 400)
+        ids, pending = catalogue_ids(collection, subject)
+        return self.send_json({"works": ids, "pending": pending})
+
+    def send_work(self):
+        row = current_rows()[1].get(self.query().get("id"))
+        if not row:
+            return self.send_json({"error": "no such artwork"}, 404)
+        try:
+            d = catalogue.details(row)
+        except Exception as e:  # the museum can't be reached, or sent something odd
+            log.info("no details of %s/%s: %s", row[0], row[1], e)
+            return self.send_json({"error": "the museum can't be reached"}, 502)
+        if settings["religious"] == "hide" and d.get("religious"):
+            d = {"id": d["id"], "skip": True}
+        return self.send_json(d)
+
     def current_payload(self):
         name = state.get("current")
         if not name or not entry_ready(name):
             return None
         return {**entry(name), "changed_at": state.get("changed_at"),
                 "next_change": next_change(), "server_time": time.time(),
-                "notice": worker_status["notice"]}
+                "notice": worker_status["notice"], "choice": public_choice()}
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
@@ -507,7 +704,11 @@ class Handler(BaseHTTPRequestHandler):
             })
         if path == "/api/settings":
             return self.send_json({**settings, "intervals": INTERVALS, "surrounds": SURROUNDS,
-                                   "collections": list(COLLECTIONS), "subjects": sources.SUBJECTS})
+                                   "collections": list(COLLECTIONS), "subjects": sources.SUBJECTS, "catalogue": True})
+        if path == "/api/catalogue":
+            return self.send_catalogue()
+        if path == "/api/work":
+            return self.send_work()
         if path.startswith("/media/"):
             return self.send_media(path[len("/media/"):])
         static = STATIC / ("index.html" if path == "/" else path.lstrip("/"))
@@ -523,19 +724,24 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_POST(self):
+        global choice
+        if self.path.split("?", 1)[0] == "/api/show":
+            try:
+                choose(self.read_json().get("id"))
+            except (ValueError, TypeError) as e:
+                return self.send_json({"error": str(e)}, 400)
+            except Exception as e:
+                log.warning("choosing an artwork failed: %s", e)
+                return self.send_json({"error": "the museum can't be reached"}, 502)
+            return self.send_json(self.current_payload() or {"choice": public_choice()})
         if self.path.split("?", 1)[0] == "/api/next":
+            choice = None  # the viewer moved on
             advance()
             payload = self.current_payload()
             return self.send_json(payload or {"error": "nothing cached yet"}, 200 if payload else 503)
         if self.path.split("?", 1)[0] == "/api/settings":
             try:
-                length = int(self.headers.get("Content-Length") or 0)
-                if length > 10000:
-                    raise ValueError("body too large")
-                new = json.loads(self.rfile.read(length) or b"{}")
-                if not isinstance(new, dict):
-                    raise ValueError("expected a JSON object")
-                return self.send_json(update_settings(new))
+                return self.send_json(update_settings(self.read_json()))
             except (ValueError, TypeError) as e:
                 return self.send_json({"error": str(e)}, 400)
         self.send_error(404)
@@ -591,6 +797,7 @@ def main():
     MEDIA.mkdir(parents=True, exist_ok=True)
     load_settings()
     load_subjects()
+    catalogue.load(DETAILS)
     load_state()
     if not state.get("current"):
         # Fresh start, or the shown work was pruned: show a cached one if any

@@ -89,12 +89,13 @@ def _pixels(im):
     return list(flat(im))
 
 
-def compose(src, out_jpg, out_png, surround="blur", allow_portrait=False):
+def compose(src, out_jpg, out_png, surround="blur", allow_portrait=False, chosen=False):
     """Check the work in src and draw it on a 4K canvas.
 
     Writes the frame as a JPEG (for previews and the fallback player) and a
     PNG (lossless input for the encoder). surround is blur, mat or solid
-    (see the module docstring). Raises Rejected for portrait
+    (see the module docstring). chosen: the viewer picked this work, so
+    nothing is rejected. Raises Rejected for portrait
     works (unless allow_portrait), low-resolution scans and black-and-white
     photos. Portrait works always get the mat: hung on a passe-partout they
     look like a framed painting rather than a strip down the middle.
@@ -102,11 +103,11 @@ def compose(src, out_jpg, out_png, surround="blur", allow_portrait=False):
     with Image.open(src) as orig:
         w0, h0 = orig.size
         portrait = w0 < h0
-        if portrait and not allow_portrait:
+        if portrait and not (allow_portrait or chosen):
             # Portrait works look poor on a 16:9 screen
             raise Rejected(f"portrait ({w0}x{h0})")
         # A portrait work is shown about as tall as the screen
-        if (h0 if portrait else w0) < (SCREEN_H if portrait else MIN_WIDTH):
+        if not chosen and (h0 if portrait else w0) < (SCREEN_H if portrait else MIN_WIDTH):
             raise Rejected(f"too small ({w0}x{h0})")
         if portrait:
             surround = "mat"
@@ -124,7 +125,7 @@ def compose(src, out_jpg, out_png, surround="blur", allow_portrait=False):
 
     small = im.resize((200, 200))
     sat = ImageStat.Stat(small.convert("HSV")).mean[1]
-    if sat < MIN_SATURATION:
+    if sat < MIN_SATURATION and not chosen:
         raise Rejected(f"black and white (saturation {sat:.0f})")
 
     r, R = w / h, SCREEN_W / SCREEN_H

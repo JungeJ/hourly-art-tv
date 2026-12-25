@@ -527,6 +527,22 @@ def vangogh_object(oid):
     return VGM_IMAGE.format(image.group(1)), title, artist, date, bool(RELIGIOUS_TITLE.search(title))
 
 
+NAME_PREFIXES = {"rijks": "rijks", "posters": "poster", "nga": "nga", "cleveland": "cma",
+                 "clevelandmodern": "cma", "vangogh": "vgm"}
+
+
+def work_name(pool, oid):
+    """The name a work's files get, the same as lookup() gives it."""
+    return f"{NAME_PREFIXES.get(pool, 'met')}-{oid}"
+
+
+def thumb_url(url):
+    """A small version of a work's image, for the catalogue."""
+    url = url.replace("/original/", "/web-large/")                  # the Met
+    url = re.sub(r"_print\.(jpe?g)$", r"_web.\1", url)               # Cleveland
+    return re.sub(r"/full/!\d+,\d+/", "/full/!480,480/", url)      # the others
+
+
 def lookup(row):
     """Return a dict describing the work in row, or raise Unsuitable."""
     pool, oid, artist = row

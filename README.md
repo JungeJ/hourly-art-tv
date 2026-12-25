@@ -37,6 +37,7 @@ label and a clock.
   text adapts to how light the artwork is underneath.
 - **Choose what you see:** by museum, and by type of art, such as landscapes,
   portraits or still lifes.
+- **Or pick one yourself:** a catalogue with previews of thousands of works.
 - **Everything on the remote:** collection, type of art, interval (15 minutes
   to 6 hours), surround, label and clock.
 - **Filters** for nudity (always on) and religious scenes (optional).
@@ -220,7 +221,14 @@ The app turns off the TV's screensaver while it runs. Keep that in mind on an
 | OK, Info or red | Show or hide the label |
 | ▶ or channel up | Next artwork |
 | ▲ | Open the settings |
+| ▼ | Open the catalogue and choose an artwork |
 | Back | Close the settings, or leave the app |
+
+In the catalogue, move with the arrow keys and press OK to show an artwork. Go
+up from the first row to choose a collection or type of art; this doesn't
+change what the hourly rotation shows. With the Pi, a work that isn't cached
+yet is shown in HD first, until its 4K version is ready. A chosen artwork stays for at least half
+the interval, then the rotation continues.
 
 In the settings, ▲ ▼ choose a row and OK opens its list of choices. ◀ ▶ step
 through them without opening the list.
@@ -373,6 +381,9 @@ helper falls back on its cache.
 |---|---|
 | `GET /api/current` | The current artwork, or 503 while the first is prepared |
 | `POST /api/next` | Skip to the next artwork |
+| `GET /api/catalogue?collection=&subject=` | IDs of the works to choose from |
+| `GET /api/work?id=` | Title, artist and preview of one work |
+| `POST /api/show` | Show a chosen work: `{"id": "..."}` |
 | `GET` or `POST /api/settings` | Read or change the settings |
 | `GET /api/status` | What the helper is doing |
 

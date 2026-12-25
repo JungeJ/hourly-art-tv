@@ -310,6 +310,137 @@ body.browser { background: #000; }
   transform: translate(-50%, 0);
 }
 
+#toast {
+  position: absolute;
+  z-index: 4;
+  left: 50%;
+  top: var(--safe-y);
+  max-width: 1300px;
+  padding: 16px 30px;
+  border-radius: 40px;
+  background: rgba(14, 13, 12, 0.84);
+  font-size: 21px;
+  color: rgba(255, 255, 255, 0.92);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0;
+  transform: translate(-50%, -10px);
+  transition: opacity 0.5s var(--ease), transform 0.5s var(--ease);
+}
+#toast.visible { opacity: 1; transform: translate(-50%, 0); }
+/* Over the catalogue */
+#toast.top { z-index: 8; }
+
+/* --- Catalogue ---------------------------------------------------------------- */
+
+#catalogue {
+  position: absolute;
+  z-index: 6;
+  top: 0; right: 0; bottom: 0; left: 0;
+  background: #141312;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 0.35s var(--ease), visibility 0s 0.35s;
+}
+#catalogue.open {
+  visibility: visible;
+  opacity: 1;
+  transition: opacity 0.35s var(--ease);
+}
+.cat-head {
+  position: absolute;
+  left: 96px; right: 96px; top: 48px;
+  display: flex;
+  align-items: center;
+}
+.cat-title {
+  flex: 1;
+  font-family: "Cormorant", Georgia, serif;
+  font-style: italic;
+  font-weight: 500;
+  font-size: 54px;
+  color: #f1ebe1;
+}
+.cat-filter {
+  width: 400px;
+  margin-left: 16px;
+  padding: 10px 22px 11px;
+  box-sizing: border-box;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+.cat-filter .row-name { font-size: 14px; }
+.cat-filter .row-value { font-size: 22px; white-space: nowrap; }
+.cat-filter.focused { background: rgba(255, 255, 255, 0.1); box-shadow: 0 0 0 3px #e8c98f; }
+.cat-filter.focused .arrow { border-color: #e8c98f; }
+
+/* Wider than the tiles, so the frame of the chosen one isn't cut off */
+.cat-view {
+  position: absolute;
+  left: 84px; top: 150px;
+  width: 1752px; height: 850px;
+  overflow: hidden;
+}
+#cat-grid { transition: transform 0.3s var(--ease); }
+.tile {
+  position: absolute;
+  width: 324px;
+  height: 262px;
+}
+.tile-picture {
+  height: 196px;
+  border-radius: 8px;
+  background: #1f1d1b;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.04);
+  overflow: hidden;
+  transition: box-shadow 0.15s var(--ease);
+}
+.tile-picture img {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 8px;
+  /* Always the whole work, as on the big screen */
+  object-fit: contain;
+  opacity: 0;
+  transition: opacity 0.4s var(--ease);
+}
+.tile-picture img.loaded { opacity: 1; }
+.tile.focused .tile-picture { background: #2e2a26; box-shadow: 0 0 0 4px #e8c98f; }
+.tile-title, .tile-meta {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tile-title { margin-top: 11px; font-size: 19px; color: rgba(255, 255, 255, 0.86); }
+.tile-meta { margin-top: 3px; font-size: 16px; color: rgba(255, 255, 255, 0.52); }
+.tile.focused .tile-title { color: #f0d6a6; }
+.tile.empty .tile-picture { animation: breathe 1.8s ease-in-out infinite; }
+@keyframes breathe {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 1; }
+}
+#cat-message {
+  position: absolute;
+  left: 0; right: 0; top: 480px;
+  text-align: center;
+  font-size: 26px;
+  font-weight: 300;
+  line-height: 1.6;
+  color: rgba(241, 235, 225, 0.8);
+}
+.cat-footer {
+  position: absolute;
+  left: 96px; right: 96px; bottom: 30px;
+  font-size: 16px;
+  color: rgba(255, 255, 255, 0.6);
+}
+#cat-count { float: right; line-height: 30px; }
+#cat-menu { width: 400px; box-sizing: border-box; }
+
 /* --- Settings panel ---------------------------------------------------------- */
 
 #settings {
@@ -392,10 +523,9 @@ body.browser { background: #000; }
 }
 .row.focused .row-note { display: block; }
 /* The choices of a setting, over the rows below it */
-#menu {
+.menu {
   position: absolute;
   z-index: 2;
-  left: 64px; right: 64px;
   padding: 8px;
   border-radius: 12px;
   background: #2a2724;
@@ -404,7 +534,8 @@ body.browser { background: #000; }
   opacity: 0;
   transition: opacity 0.18s var(--ease);
 }
-#menu.open { visibility: visible; opacity: 1; }
+#menu { left: 64px; right: 64px; }
+.menu.open { visibility: visible; opacity: 1; }
 .option {
   position: relative;
   padding: 11px 20px 11px 52px;

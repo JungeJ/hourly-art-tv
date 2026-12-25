@@ -9,7 +9,8 @@
  * In a browser the 4K JPEG is shown instead.
  *
  * Remote: OK shows or hides the label, Right skips to the next artwork,
- * Up opens settings, Back closes settings or the app.
+ * Down opens the catalogue to choose one, Up opens settings, Back closes
+ * those or the app.
  *
  * Written for the Chromium in Tizen 5.5 (2020 TVs): no optional chaining,
  * no nullish coalescing.
@@ -239,8 +240,14 @@
 
   // --- Showing an artwork ------------------------------------------------------
 
+  var afterPreview = null; // the 4K version, if it's ready before its preview is on screen
+
   function show(item) {
-    if (item.name === loading) return;
+    if (item.name === loading) {
+      if (!item.preview) afterPreview = item;
+      return;
+    }
+    if (shown && item.name === shown.name && shown.preview && !item.preview) return replacePreview(item);
     if (shown && item.name === shown.name) {
       // The same artwork, but the next change or a notice may be new
       shown.next_change = item.next_change;
@@ -249,20 +256,12 @@
       return;
     }
     loading = item.name;
+    afterPreview = null;
     hideLabel();
 
     fadeInStill(item).then(function () {
       if (!hasAVPlay || !item.video) return stopVideo();
-      // The still now covers the screen; swap the 4K clip in underneath,
-      // then let the still fade away to reveal it
-      return playVideo(item).then(function () {
-        return wait(300);
-      }).then(function () {
-        $(frontStill).classList.remove("shown");
-      }, function (e) {
-        console.warn("4K video failed; showing the image instead", e);
-        stopVideo();
-      });
+      return revealVideo(item);
     }).then(function () {
       if (loading !== item.name) return; // a newer one took over
       shown = item;
@@ -273,11 +272,32 @@
       applyTones(item);
       hideSplash();
       showLabel(true);
+      if (item.preview && afterPreview) show(afterPreview);
     }, function (e) {
       loading = null;
       lastError = e.message;
       if (!shown) showSplash("error");
     });
+  }
+
+  // The still covers the screen; swap the 4K clip in underneath, then let the
+  // still fade away to reveal it
+  function revealVideo(item) {
+    return playVideo(item).then(function () {
+      return wait(300);
+    }).then(function () {
+      if (!loading || loading === item.name) $(frontStill).classList.remove("shown");
+    }, function (e) {
+      console.warn("4K video failed; showing the image instead", e);
+      stopVideo();
+    });
+  }
+
+  // The 4K version of a chosen artwork whose picture is on screen already
+  function replacePreview(item) {
+    shown = item;
+    console.info("4K version of " + item.name + " ready");
+    if (hasAVPlay && item.video) revealVideo(item);
   }
 
   // --- Label --------------------------------------------------------------------
@@ -466,6 +486,13 @@
   }
 
   function handle(item) {
+    followChoice(item.choice);
+    // Meanwhile the picture itself, once the helper has composed it
+    if (waiting && item.choice && item.choice.preview) {
+      return show(Object.assign({}, item.choice.preview, { preview: true, next_change: item.next_change,
+                                                           notice: item.notice }));
+    }
+    if (!item.name) return; // nothing on screen yet
     show(item);
     // Check again just after the helper's next change, using the helper's
     // clock so a TV clock that's a little off doesn't matter
@@ -493,6 +520,7 @@
   }
 
   function next() {
+    stopWaiting();
     request("POST", "/api/next").then(handle, function (e) {
       if (e.status === 503) showHint(); // not ready yet; it shows when it is
       else lastError = e.message;
@@ -618,42 +646,45 @@
 
   // --- The drop-down list of a setting ---
 
-  var menu = null; // while open: {key, options, index}
+  var menu = null; // while open: {el, key, options, value, index, pick}
 
   function openMenu() {
     var row = rows[focusIndex];
     var key = row.getAttribute("data-key");
     var opts = OPTIONS[key] ? OPTIONS[key]() : [];
     if (!opts.length) return;
-    menu = { key: key, options: opts, index: Math.max(0, opts.indexOf(current(key))) };
     var el = $("menu");
-    el.innerHTML = opts.map(function (v) {
-      return '<div class="option' + (v === current(key) ? " chosen" : "") + '" role="option">' +
-        escapeHtml(describe(key, v)) + "</div>";
-    }).join("");
-    el.classList.add("open");
+    openList(el, key, opts, current(key), function (v) { choose(key, v); });
     // Under the row, or higher up where it wouldn't fit on the screen
     var below = row.offsetTop + row.offsetHeight - 6;
     el.style.top = Math.max(40, Math.min(below, $("settings").offsetHeight - el.offsetHeight - 40)) + "px";
+  }
+  function openList(el, key, opts, value, pick) {
+    menu = { el: el, key: key, options: opts, value: value, index: Math.max(0, opts.indexOf(value)), pick: pick };
+    el.innerHTML = opts.map(function (v) {
+      return '<div class="option' + (v === value ? " chosen" : "") + '" role="option">' +
+        escapeHtml(describe(key, v)) + "</div>";
+    }).join("");
+    el.classList.add("open");
     renderMenu();
   }
   function renderMenu() {
-    var items = $("menu").children;
+    var items = menu.el.children;
     for (var i = 0; i < items.length; i++) items[i].classList.toggle("focused", i === menu.index);
     if (menu.key === "brightness") applyShade(menu.options[menu.index]); // try it out
   }
   function closeMenu() {
+    if (menu) menu.el.classList.remove("open");
     menu = null;
-    $("menu").classList.remove("open");
     applyShade();
   }
   function menuKey(k) {
     if (k === KEY.UP) menu.index = Math.max(0, menu.index - 1);
     else if (k === KEY.DOWN) menu.index = Math.min(menu.options.length - 1, menu.index + 1);
     else if (k === KEY.ENTER) {
-      var key = menu.key, v = menu.options[menu.index];
+      var was = menu, v = menu.options[menu.index];
       closeMenu();
-      if (v !== current(key)) choose(key, v);
+      if (v !== was.value) was.pick(v);
       return;
     } else if (k === KEY.BACK || k === KEY.ESC || k === KEY.LEFT) return closeMenu();
     renderMenu();
@@ -685,6 +716,7 @@
       applyClock();
     } else {
       server[SERVER_KEYS[key]] = key === "interval" ? Number(v) : v;
+      if (key === "religious") resetCatalogue();
       // Save once the viewer stops flicking through values
       clearTimeout(saveTimer);
       saveTimer = setTimeout(function () {
@@ -709,6 +741,8 @@
     mode = v;
     setPref("mode", v);
     LocalArt.activate(v === "tv");
+    stopWaiting();
+    resetCatalogue();
     clearTimeout(changeTimer);
     clearTimeout(saveTimer);
     stopVideo();
@@ -751,6 +785,242 @@
   $("helper-input").addEventListener("input", function () { editing = true; });
   $("helper-input").addEventListener("blur", function () { endEditing(true); });
 
+  // --- The catalogue: choosing an artwork ---------------------------------------------
+
+  var COLS = 5, ROWS = 3, TILE_W = 350, TILE_H = 284, INSET = 14;
+  var catOpen = false;
+  var filters = Array.prototype.slice.call(document.querySelectorAll(".cat-filter"));
+  var cat = null;          // what's being browsed; kept, so reopening returns to the same spot
+  var catFilter = null;    // {collection, subject}; starts as the slideshow's own
+
+  function resetCatalogue() { cat = null; catFilter = null; $("cat-grid").innerHTML = ""; }
+
+  function newCatalogue() {
+    cat = {
+      ids: [], known: {},  // the works to choose from, as far as known
+      at: 0,               // how many of those have been looked up
+      works: [],           // the ones that can be shown, with their details
+      busy: 0, errors: 0, pending: true, problem: "",
+      focus: 0, top: 0,    // the focused tile, and the first row in view
+      zone: "grid", filter: 0,
+      tiles: {}
+    };
+    $("cat-grid").innerHTML = "";
+    loadIds(cat);
+  }
+
+  function openCatalogue() {
+    catOpen = true;
+    $("hint").classList.remove("visible");
+    $("catalogue").classList.add("open");
+    $("catalogue").setAttribute("aria-hidden", "false");
+    if (cat && !cat.problem) return renderCatalogue();
+    cat = null;
+    renderCatalogue();
+    // The choices, and where the slideshow draws from now
+    request("GET", "/api/settings").then(function (s) {
+      server = s;
+      if (!s.catalogue) { // a helper from before the catalogue existed
+        cat = { problem: "Update the software on the Raspberry Pi to use the catalogue" };
+        return renderCatalogue();
+      }
+      if (!catFilter) catFilter = { collection: s.collection, subject: s.subject };
+      newCatalogue();
+      renderCatalogue();
+    }, function () {
+      cat = { problem: mode === "tv" ? "Can't reach the museums" : "Can't reach the Raspberry Pi" };
+      renderCatalogue();
+    });
+  }
+
+  function closeCatalogue() {
+    catOpen = false;
+    closeMenu();
+    $("toast").classList.remove("top");
+    $("catalogue").classList.remove("open");
+    $("catalogue").setAttribute("aria-hidden", "true");
+  }
+
+  // The list may arrive in parts: a museum's first search takes a while
+  function loadIds(c) {
+    if (c !== cat) return;
+    if (!catOpen) return setTimeout(function () { loadIds(c); }, 3000);
+    request("GET", "/api/catalogue?collection=" + encodeURIComponent(catFilter.collection) +
+            "&subject=" + encodeURIComponent(catFilter.subject)).then(function (res) {
+      if (c !== cat) return;
+      res.works.forEach(function (id) {
+        if (!c.known[id]) { c.known[id] = true; c.ids.push(id); }
+      });
+      c.pending = res.pending;
+      if (c.pending) setTimeout(function () { loadIds(c); }, 2500);
+      renderCatalogue();
+    }, function (e) {
+      if (c !== cat) return;
+      c.pending = false;
+      c.problem = "Can't reach the Raspberry Pi";
+      renderCatalogue();
+    });
+  }
+
+  // Look up works until the rows in view and the next two are filled
+  function fill(c) {
+    if (c !== cat || !catOpen || c.errors >= 15) return;
+    while (c.busy < 4 && c.at < c.ids.length && c.works.length + c.busy < (c.top + ROWS + 2) * COLS) lookUp(c, c.ids[c.at++]);
+  }
+  function lookUp(c, id) {
+    c.busy++;
+    request("GET", "/api/work?id=" + encodeURIComponent(id)).then(function (w) {
+      c.busy--;
+      c.errors = 0;
+      if (!w.skip) c.works.push(w);
+    }, function (e) {
+      c.busy--;
+      c.errors++;
+      console.warn("no details of " + id, e);
+    }).then(function () { if (c === cat && catOpen) renderCatalogue(); });
+  }
+
+  function renderCatalogue() {
+    filters.forEach(function (el, i) {
+      var key = el.getAttribute("data-key");
+      el.classList.toggle("focused", !!cat && cat.zone === "filters" && cat.filter === i);
+      el.querySelector(".value").textContent = catFilter ? describe(key, catFilter[key]) : "—";
+    });
+    if (!cat || cat.problem) {
+      $("cat-grid").innerHTML = "";
+      $("cat-count").textContent = "";
+      $("cat-message").textContent = cat ? cat.problem : "";
+      return;
+    }
+    fill(cat);
+    var left = cat.errors >= 15 ? 0 : cat.ids.length - cat.at + cat.busy; // may still turn up
+    var total = cat.works.length + left;
+    var row = Math.floor(cat.focus / COLS);
+    if (row < cat.top) cat.top = row;
+    if (row >= cat.top + ROWS) cat.top = row - ROWS + 1;
+    $("cat-grid").style.transform = "translateY(" + (-cat.top * TILE_H) + "px)";
+    // Only the rows in view, and one on either side, are in the page
+    var from = Math.max(0, cat.top - 1) * COLS, to = Math.min((cat.top + ROWS + 1) * COLS, total);
+    Object.keys(cat.tiles).forEach(function (i) {
+      if (i < from || i >= to) { $("cat-grid").removeChild(cat.tiles[i].el); delete cat.tiles[i]; }
+    });
+    for (var i = from; i < to; i++) renderTile(i);
+    var message = "";
+    if (!total) {
+      message = cat.pending ? "Gathering this collection. The first time this can take a few minutes."
+        : cat.errors ? "The museum can't be reached right now. Try another collection."
+        : "This collection has no works of this type";
+    }
+    $("cat-message").textContent = message;
+    $("cat-count").textContent = cat.ids.length ? cat.ids.length.toLocaleString() + (cat.ids.length === 1 ? " work" : " works") +
+      (cat.pending ? ", finding more…" : "") : "";
+  }
+
+  function renderTile(i) {
+    var t = cat.tiles[i], w = cat.works[i];
+    if (!t) {
+      t = cat.tiles[i] = { el: document.createElement("div"), id: null };
+      t.el.style.left = INSET + (i % COLS) * TILE_W + "px";
+      t.el.style.top = INSET + Math.floor(i / COLS) * TILE_H + "px";
+      $("cat-grid").appendChild(t.el);
+    }
+    var id = w ? w.id : "";
+    if (t.id !== id) {
+      t.id = id;
+      t.el.innerHTML = '<div class="tile-picture"></div><div class="tile-title"></div><div class="tile-meta"></div>';
+      if (w) {
+        var img = new Image();
+        img.onload = function () { img.classList.add("loaded"); };
+        img.src = w.thumb;
+        t.el.children[0].appendChild(img);
+        t.el.children[1].textContent = w.title || "Untitled";
+        t.el.children[2].textContent = (w.artist || "Unknown artist") + (w.date ? "  ·  " + w.date : "");
+      }
+    }
+    t.el.className = "tile" + (w ? "" : " empty") + (cat.zone === "grid" && i === cat.focus ? " focused" : "");
+  }
+
+  function catalogueKey(k) {
+    if (k === KEY.BACK || k === KEY.ESC) return closeCatalogue();
+    if (!cat || cat.problem) return;
+    if (cat.zone === "filters") {
+      if (k === KEY.LEFT) cat.filter = 0;
+      else if (k === KEY.RIGHT) cat.filter = 1;
+      else if (k === KEY.DOWN) cat.zone = "grid";
+      else if (k === KEY.ENTER) return openFilter();
+      return renderCatalogue();
+    }
+    var last = cat.works.length - 1;
+    if (k === KEY.LEFT && cat.focus % COLS > 0) cat.focus--;
+    else if (k === KEY.RIGHT && cat.focus < last && cat.focus % COLS < COLS - 1) cat.focus++;
+    else if (k === KEY.DOWN && Math.floor(cat.focus / COLS) < Math.floor(last / COLS)) cat.focus = Math.min(last, cat.focus + COLS);
+    else if (k === KEY.UP) {
+      if (cat.focus < COLS) cat.zone = "filters"; else cat.focus -= COLS;
+    } else if (k === KEY.ENTER && cat.works[cat.focus]) return pickWork(cat.works[cat.focus]);
+    renderCatalogue();
+  }
+
+  function openFilter() {
+    var el = filters[cat.filter], key = el.getAttribute("data-key"), list = $("cat-menu");
+    var opts = OPTIONS[key]();
+    if (!opts.length) return;
+    list.style.top = el.offsetTop + el.offsetHeight + 56 + "px";
+    list.style.left = el.offsetLeft + 96 + "px";
+    openList(list, key, opts, catFilter[key], function (v) {
+      var filter = cat.filter;
+      catFilter[key] = v;
+      newCatalogue();
+      cat.zone = "filters";
+      cat.filter = filter;
+      renderCatalogue();
+    });
+  }
+
+  function pickWork(w) {
+    request("POST", "/api/show", { id: w.id }).then(function (item) {
+      closeCatalogue();
+      if (item.choice) waiting = item.choice;
+      else if (shown && shown.name === item.name) showLabel(false);
+      handle(item);
+    }, function (e) {
+      $("toast").classList.add("top");
+      toast(e.status === 400 ? "This artwork can't be shown" : "Can't reach the museum; try again in a moment", 5000);
+    });
+  }
+
+  // --- Waiting for the chosen artwork ---
+
+  var waiting = null, waitTimer = null, toastTimer = null;
+
+  function toast(text, ms) {
+    clearTimeout(toastTimer);
+    $("toast").textContent = text;
+    $("toast").classList.add("visible");
+    if (ms) toastTimer = setTimeout(hideToast, ms);
+  }
+  function hideToast() {
+    clearTimeout(toastTimer);
+    $("toast").classList.remove("visible");
+  }
+  function stopWaiting() {
+    if (waiting) hideToast();
+    waiting = null;
+    clearTimeout(waitTimer);
+  }
+  function followChoice(choice) {
+    if (!waiting) return;
+    if (!choice || choice.id !== waiting.id) return stopWaiting();
+    if (choice.state === "failed") {
+      stopWaiting();
+      return toast("Couldn't load “" + choice.title + "”", 6000);
+    }
+    if (!choice.preview) toast("Loading “" + choice.title + "”…");
+    else if (!waiting.preview) toast("Shown in HD while the 4K version is prepared", 6000);
+    waiting = choice;
+    clearTimeout(waitTimer);
+    waitTimer = setTimeout(refresh, choice.preview ? 2000 : 1000);
+  }
+
   // --- Keys -------------------------------------------------------------------------
 
   var KEY = { LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, ENTER: 13, BACK: 10009, ESC: 27,
@@ -780,6 +1050,11 @@
       return renderSettings();
     }
 
+    if (catOpen) {
+      e.preventDefault();
+      return menu ? menuKey(k) : catalogueKey(k);
+    }
+
     switch (k) {
       case KEY.ENTER:
       case KEY.INFO:
@@ -792,6 +1067,9 @@
         break;
       case KEY.UP:
         openSettings();
+        break;
+      case KEY.DOWN:
+        openCatalogue();
         break;
       case KEY.BACK:
         if (hasAVPlay) {
@@ -817,8 +1095,9 @@
   setInterval(refresh, POLL_MS);
   // Keep the status line in the settings up to date
   setInterval(function () { if (settingsOpen) refresh(); }, 5000);
-  if (pref("hintSeen", "") !== "yes") {
+  // Once more for viewers who know the hint from before the catalogue
+  if (pref("hintSeen", "") !== "catalogue") {
     setTimeout(showHint, 2500);
-    setPref("hintSeen", "yes");
+    setPref("hintSeen", "catalogue");
   }
 })();
