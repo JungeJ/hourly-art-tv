@@ -9,6 +9,7 @@
  *   GET  /api/current   the artwork to show, or a 503 while preparing one
  *   POST /api/next      skip to another artwork
  *   GET  /api/catalogue?collection=&subject=  the works to choose from
+ *        &search=       only the ones with these words in the title or artist's name
  *   GET  /api/work?id=  title, artist and preview of one of them
  *   POST /api/show      show a chosen work
  *   GET  /api/settings  interval, surround, collection, religious, subject
@@ -193,9 +194,10 @@ window.LocalArt = (function () {
 
   // --- Building the work lists ------------------------------------------------
 
-  async function metSearchIds(params) {
+  async function metSearchIds(params, check) {
     var ids = [], off = 0;
     for (;;) {
+      if (check) check();
       var res = await getJSON(MET_SEARCH + "?" + query(Object.assign({}, params, { limit: 500, offset: off })));
       if (typeof res.total !== "number") throw new Error("unexpected Met search reply");
       ids = ids.concat(res.objectIDs || []);
@@ -215,10 +217,12 @@ window.LocalArt = (function () {
     return rows;
   }
 
-  async function rijksSearch(url) {
+  async function rijksSearch(url, check) {
     var ids = [];
     while (url) {
+      if (check) check();
       var res = await getJSON(url);
+      if (!res.orderedItems && res.partOf && res.partOf.totalItems === 0) return ids;
       if (!Array.isArray(res.orderedItems)) throw new Error("unexpected Rijksmuseum reply");
       res.orderedItems.forEach(function (item) { ids.push(item.id.split("/").pop()); });
       url = res.next && res.next.id;
@@ -258,10 +262,10 @@ window.LocalArt = (function () {
       .map(function (w) { return [w[0], ""]; });
   }
 
-  async function vangoghList(genre) {
+  async function vangoghList(genre, search) {
     var rows = [], start = 0;
     for (;;) {
-      var params = { q: "", Type: "painting", Artist: "Vincent van Gogh", from: start };
+      var params = { q: search || "", Type: "painting", Artist: "Vincent van Gogh", from: start };
       if (genre) params.Genre = genre;
       var res = await getJSON(VGM + "/en/collection/search?" + query(params));
       var re = /href="\/en\/collection\/([A-Za-z0-9]+)"/g, m, found = {};
@@ -989,8 +993,9 @@ window.LocalArt = (function () {
   }
 
   // What's known so far; the rest is fetched meanwhile
-  function catalogue(collection, subject) {
-    var pending = false, rows = [];
+  function catalogue(collection, subject, search) {
+    var pending = false, failed = false, rows = [];
+    var words = searchWords(search || "");
     // The lists that come with the app are instant, so get those first
     var pools = (COLLECTIONS[collection] || POOLS).slice().sort(function (a, b) {
       return (b === "nga" || b === "posters") - (a === "nga" || a === "posters");
@@ -1003,13 +1008,154 @@ window.LocalArt = (function () {
         getList(name, subject, key);
         return;
       }
-      rows.push(lists[key]);
+      if (!words.length) return rows.push(lists[key]);
+      if (!lists[key].length) return;
+      var found = searchPool(name, words);
+      if (found.failed) failed = true;
+      else if (!found.ids) pending = true;
+      else {
+        var inList = asSet(lists[key]);
+        rows.push(found.ids.map(function (id) { return name + "/" + id; })
+          .filter(function (id) { return inList[id]; }));
+      }
     });
     var out = [], longest = Math.max.apply(null, [0].concat(rows.map(function (r) { return r.length; })));
     for (var n = 0; n < longest; n++) {
       for (var p = 0; p < rows.length; p++) if (n < rows[p].length) out.push(rows[p][n]);
     }
-    return { works: out, pending: pending };
+    return { works: out, pending: pending, incomplete: failed };
+  }
+
+  // --- Searching by title and artist (the same as the helper's sources.py) ---
+
+  // Too common to search for, in the languages titles and artists' names come in
+  var SEARCH_SKIP = asSet(("a an and at by for from in of on the to with " +
+                           "de den der des die du el en het la le les ten ter van von").split(" "));
+  // A search that hasn't been asked for in this long is abandoned
+  var SEARCH_PATIENCE = 8000;
+  var searches = {};      // by "pool words": {asked, ids, failed}
+  var metSearches = Promise.resolve();  // one after the other, as the Met blocks bursts
+
+  // The words of a text in lower case, without accents
+  function fold(text) {
+    return text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").match(/[\p{L}\p{N}]+/gu) || [];
+  }
+  function searchWords(text) {
+    var seen = {};
+    var all = fold(text).filter(function (w) { return !seen["_" + w] && (seen["_" + w] = true); });
+    var useful = all.filter(function (w) { return w.length > 1 && SEARCH_SKIP[w] !== true; });
+    return (useful.length ? useful : all).slice(0, 6);
+  }
+  // Whether every word is in the text; "sunflower" also finds "Sunflowers", and the other way round
+  function matches(words, text) {
+    var have = fold(text);
+    return words.every(function (word) {
+      var stem = word.length > 4 && word.slice(-1) === "s" ? word.slice(0, -1) : word;
+      return have.some(function (h) {
+        return h === word || h === word + "s" || (stem.length >= 4 && h.indexOf(stem) === 0);
+      });
+    });
+  }
+
+  // What a search of one pool found; started when it's first asked for
+  function searchPool(name, words) {
+    var key = name + " " + words.join(" "), s = searches[key], now = Date.now();
+    if (!s || (s.failed && now - s.failed > 60000)) {
+      if (Object.keys(searches).length > 200) searches = {};
+      s = searches[key] = { asked: now, ids: null, failed: 0 };
+      var mine = s;
+      var run = async function () {
+        try {
+          mine.ids = await searchIds(name, words, function () {
+            if (Date.now() - mine.asked > SEARCH_PATIENCE) throw { abandoned: true };
+          });
+        } catch (e) {
+          if (e.abandoned) {
+            if (searches[key] === mine) delete searches[key];  // start again if it's asked for later
+          } else {
+            console.warn("searching " + name + " failed", e);
+            mine.failed = Date.now();
+          }
+        }
+      };
+      if (MET_DEPARTMENTS[name]) metSearches = metSearches.then(run);
+      else run();
+    }
+    s.asked = now;
+    return s;
+  }
+
+  // The IDs in a museum's collection with all of the words in their title or
+  // artist's name. check() throws once nobody is waiting for them any more
+  async function searchIds(name, words, check) {
+    check();
+    function listed(works) {
+      return Object.keys(works).filter(function (id) { return matches(words, works[id].title + " " + works[id].artist); });
+    }
+    if (name === "posters") return listed(POSTERS);
+    if (name === "nga") return listed(NGA);
+    if (name === "cleveland" || name === "clevelandmodern") return clevelandSearch(words, check);
+    var rows = await pool(name);
+    if (name === "vangogh") {
+      words = words.filter(function (w) { return w !== "vincent" && w !== "gogh"; });  // they all are
+      if (!words.length) return rows.map(function (r) { return r[0]; });
+    }
+    // The museums don't say how they combine words, so look for each by itself
+    var ids = null;
+    for (var i = 0; i < words.length && !(ids && !ids.length); i++) {
+      check();
+      var found = asSet([]), list = await wordIds(name, words[i], rows, check);
+      list = list.filter(function (id) { return !found[id] && (found[id] = true); });
+      ids = ids ? ids.filter(function (id) { return found[id]; }) : list;
+    }
+    return ids;
+  }
+
+  async function wordIds(name, word, rows, check) {
+    var ids = [], i;
+    if (name === "vangogh") {
+      return (await vangoghList(null, word)).map(function (r) { return r[0]; });
+    }
+    if (name === "rijks") {
+      var by = ["title", "creator"];
+      for (i = 0; i < by.length; i++) {
+        check();
+        ids = ids.concat(await rijksSearch(RIJKS_SEARCH + "?type=painting&imageAvailable=true&" +
+                                           by[i] + "=" + encodeURIComponent(word), check));
+      }
+      return ids;
+    }
+    // The Met's prints are listed by artist, so an artist's name needs no request
+    rows.forEach(function (r) { if (r[1] && matches([word], r[1])) ids.push(r[0]); });
+    if (ids.length) return ids;
+    var fields = rows.some(function (r) { return r[1]; }) ? ["title"] : ["title", "artistOrCulture"];
+    for (i = 0; i < fields.length; i++) {
+      check();
+      var params = { q: word, departmentId: MET_DEPARTMENTS[name], isPublicDomain: "true", hasImages: "true" };
+      params[fields[i]] = "true";
+      ids = ids.concat(await metSearchIds(params, check));
+    }
+    return ids;
+  }
+
+  // Its search covers more than titles and artists, so ask for one word and check them all here
+  async function clevelandSearch(words, check) {
+    var longest = words.reduce(function (a, b) { return b.length > a.length ? b : a; });
+    var ids = [], skip = 0;
+    for (;;) {
+      check();
+      var res = await getJSON(CLEVELAND_API + "?" + query({
+        type: "Painting", cc0: 1, has_image: 1, q: longest, fields: "id,title,creators,culture",
+        limit: 1000, skip: skip }), null, 60000);
+      if (!Array.isArray(res.data)) throw new Error("unexpected Cleveland reply");
+      res.data.forEach(function (a) {
+        var names = (a.creators || []).map(function (c) { return c.description || ""; });
+        if (matches(words, [a.title || ""].concat(names, a.culture || []).join(" "))) ids.push(String(a.id));
+      });
+      skip += 1000;
+      if (!res.data.length || skip >= res.info.total) return ids;
+      await sleep(1000);
+    }
   }
 
   function getList(name, subject, key) {
@@ -1102,7 +1248,7 @@ window.LocalArt = (function () {
   function getSettings() {
     return Object.assign({}, settings, { intervals: INTERVALS, surrounds: SURROUNDS,
                                          collections: Object.keys(COLLECTIONS), subjects: SUBJECTS,
-                                         catalogue: true });
+                                         catalogue: true, search: true });
   }
 
   function updateSettings(body) {
@@ -1137,7 +1283,7 @@ window.LocalArt = (function () {
         args[kv[0]] = decodeURIComponent(kv[1] || "");
       });
       path = path.split("?")[0];
-      if (path === "/api/catalogue") return Promise.resolve(catalogue(args.collection, args.subject || "all"));
+      if (path === "/api/catalogue") return Promise.resolve(catalogue(args.collection, args.subject || "all", args.search));
       if (path === "/api/work") return details(args.id);
       if (path === "/api/show" && method === "POST") return choose(body.id);
       if (path === "/api/settings") {

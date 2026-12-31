@@ -109,6 +109,11 @@ def arrange(rows):
         pools.setdefault(pool, []).append(oid)
     for ids in pools.values():
         ids.sort(key=lambda i: hashlib.md5(i.encode()).digest())
+    return take_turns(pools)
+
+
+def take_turns(pools):
+    """The ids of works in {pool: [oid]}, one from each pool in turn."""
     out = []
     for n in range(max(map(len, pools.values()), default=0)):
         out += [f"{pool}/{ids[n]}" for pool, ids in pools.items() if n < len(ids)]

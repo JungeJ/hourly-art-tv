@@ -4,6 +4,7 @@ Endpoints
   GET  /api/current   the artwork to show now, as JSON
   POST /api/next      switch to the next artwork straight away
   GET  /api/catalogue?collection=&subject=  the works to choose from (ids)
+       &search=       only the ones with these words in the title or artist's name
   GET  /api/work?id=  title, artist and preview of one of them
   POST /api/show      show a chosen work: {"id": ...}
   GET  /api/settings  change interval, surround style and collection
@@ -333,8 +334,9 @@ subjects_failed = {}   # "pool/subject" -> when finding them last failed
 subjects_finding = set()
 
 
-def catalogue_ids(collection, subject):
-    """(ids, whether more are on their way) for the works in a collection of a type."""
+def catalogue_ids(collection, subject, search=""):
+    """(ids, whether more are on their way, whether a museum couldn't be searched)
+    for the works in a collection of a type; with search, the ones it finds."""
     rows, _ = current_rows()
     rows = [r for r in rows if r[0] in COLLECTIONS[collection]]
     pending = not rows and age_days(POOLS_FAILED) >= 1
@@ -351,7 +353,68 @@ def catalogue_ids(collection, subject):
             pending = True
             find_subjects(missing, subject)
         rows = found
-    return catalogue.arrange(rows), pending
+    words = sources.search_words(search)
+    if not words:
+        return catalogue.arrange(rows), pending, False
+    found, searching, failed = search_works(rows, words)
+    return catalogue.take_turns(found), pending or searching, failed
+
+
+# (pool, words) -> {"asked": time last asked for, "ids": list or None, "failed": time or None}
+searches = {}
+MAX_SEARCHES = 200
+# A search that hasn't been asked for in this long is abandoned; the TV asks
+# every few seconds while it waits
+SEARCH_PATIENCE = 8
+
+
+def search_works(rows, words):
+    """({pool: ids found so far}, whether museums are still being searched, whether any failed)."""
+    pools = {}
+    for r in rows:
+        pools.setdefault(r[0], set()).add(r[1])
+    found, todo, searching, failed = {}, [], False, False
+    now = time.time()
+    with lock:
+        for key in list(searches)[:-MAX_SEARCHES]:
+            if searches[key]["ids"] is not None or searches[key]["failed"]:
+                del searches[key]
+        for pool, ids in pools.items():
+            key = (pool, *words)
+            s = searches.get(key)
+            if s is None or (s["failed"] and now - s["failed"] > 60) or \
+                    (s["ids"] is not None and now - s["done"] > 86400):
+                s = searches[key] = {"asked": now, "ids": None, "failed": None}
+                todo.append(pool)
+            s["asked"] = now
+            if s["failed"]:
+                failed = True
+            elif s["ids"] is None:
+                searching = True
+            else:
+                found[pool] = [i for i in s["ids"] if i in ids]
+    # The Met's lists one after the other, as it blocks bursts; other museums at the same time
+    met = [p for p in todo if p in sources.MET_DEPARTMENTS]
+    for group in [met] + [[p] for p in todo if p not in met]:
+        if group:
+            threading.Thread(target=run_searches, args=(group, words), daemon=True, name="search").start()
+    return found, searching, failed
+
+
+def run_searches(pools, words):
+    for pool in pools:
+        key = (pool, *words)
+        s = searches[key]
+        try:
+            ids = sources.search_ids(pool, words, [r for r in current_rows()[0] if r[0] == pool],
+                                     wanted=lambda s=s: time.time() - s["asked"] < SEARCH_PATIENCE)
+            s.update(done=time.time(), ids=ids)
+        except sources.Abandoned:
+            with lock:
+                searches.pop(key, None)  # start again if it's asked for later
+        except Exception as e:
+            log.warning("searching %s failed: %s", pool, e)
+            s["failed"] = time.time()
 
 
 def find_subjects(pools, subject):
@@ -662,8 +725,8 @@ class Handler(BaseHTTPRequestHandler):
         collection, subject = q.get("collection", "all"), q.get("subject", "all")
         if collection not in COLLECTIONS or subject not in sources.SUBJECTS:
             return self.send_json({"error": "unknown collection or type of art"}, 400)
-        ids, pending = catalogue_ids(collection, subject)
-        return self.send_json({"works": ids, "pending": pending})
+        ids, pending, failed = catalogue_ids(collection, subject, q.get("search", "")[:100])
+        return self.send_json({"works": ids, "pending": pending, "incomplete": failed})
 
     def send_work(self):
         row = current_rows()[1].get(self.query().get("id"))
@@ -704,7 +767,8 @@ class Handler(BaseHTTPRequestHandler):
             })
         if path == "/api/settings":
             return self.send_json({**settings, "intervals": INTERVALS, "surrounds": SURROUNDS,
-                                   "collections": list(COLLECTIONS), "subjects": sources.SUBJECTS, "catalogue": True})
+                                   "collections": list(COLLECTIONS), "subjects": sources.SUBJECTS, "catalogue": True,
+                                   "search": True})
         if path == "/api/catalogue":
             return self.send_catalogue()
         if path == "/api/work":
