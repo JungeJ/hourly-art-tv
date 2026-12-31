@@ -19,6 +19,7 @@ import logging
 import random
 import re
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -191,6 +192,8 @@ def rijks_search(url):
     while url:
         res = get_json(url)
         items = res.get("orderedItems")
+        if items is None and (res.get("partOf") or {}).get("totalItems") == 0:
+            return
         if not isinstance(items, list):
             raise ValueError("unexpected Rijksmuseum search reply")
         for item in items:
@@ -303,11 +306,12 @@ def nga_ids():
     return list(nga_works())
 
 
-def vangogh_ids(genre=None):
-    """Every painting by Vincent van Gogh in the Van Gogh Museum's collection, or in one genre."""
+def vangogh_ids(genre=None, query=""):
+    """Every painting by Vincent van Gogh in the Van Gogh Museum's collection, or in one genre,
+    or the ones its search finds."""
     start = 0
     while True:
-        q = urllib.parse.urlencode({"q": "", "Type": "painting", "Artist": "Vincent van Gogh",
+        q = urllib.parse.urlencode({"q": query, "Type": "painting", "Artist": "Vincent van Gogh",
                                     "from": start, **({"Genre": genre} if genre else {})})
         res = get_json(f"{VGM}/en/collection/search?{q}")
         found = list(dict.fromkeys(re.findall(r'href="/en/collection/([A-Za-z0-9]+)"',
@@ -360,6 +364,114 @@ def subject_ids(pool, subject):
     if pool in ("cleveland", "clevelandmodern"):
         return set(cleveland_ids(CLEVELAND_SUBJECT_TITLES[subject]))
     return {i for genre in VGM_SUBJECT_GENRES[subject] for i in vangogh_ids(genre)}
+
+
+# --- Searching by title and artist -------------------------------------------
+
+# Too common to search for, in the languages titles and artists' names come in
+SEARCH_SKIP = frozenset("a an and at by for from in of on the to with "
+                        "de den der des die du el en het la le les ten ter van von".split())
+MAX_SEARCH_WORDS = 6
+
+
+class Abandoned(Exception):
+    """Nobody is waiting for this search any more."""
+
+
+def _fold(text):
+    """The words of a text in lower case, without accents: 'Dürer' -> ['durer']."""
+    plain = "".join(c for c in unicodedata.normalize("NFD", text.lower()) if not unicodedata.combining(c))
+    return re.findall(r"[^\W_]+", plain)
+
+
+def search_words(text):
+    """The words of a search that matter: 'The Night Watch' -> ['night', 'watch']."""
+    words = list(dict.fromkeys(_fold(text)))
+    useful = [w for w in words if len(w) > 1 and w not in SEARCH_SKIP]
+    return (useful or words)[:MAX_SEARCH_WORDS]
+
+
+def matches(words, *texts):
+    """Whether every word is in the texts; 'sunflower' also finds 'Sunflowers', and the other way round."""
+    have = _fold(" ".join(filter(None, texts)))
+
+    def found(word):
+        stem = word[:-1] if len(word) > 4 and word.endswith("s") else word
+        return any(h == word or h == word + "s" or (len(stem) >= 4 and h.startswith(stem)) for h in have)
+    return all(found(w) for w in words)
+
+
+def search_ids(pool, words, rows, wanted=lambda: True):
+    """The IDs in a museum's collection with all of the words in their title or artist's name.
+
+    rows is the pool's work list. The result may include works that aren't in
+    it; the caller keeps the overlap. Raises on failure, and Abandoned once
+    wanted() says that nobody is waiting any more.
+    """
+    def collect(ids):
+        out = []
+        for i in ids:
+            if not wanted():
+                raise Abandoned
+            out.append(str(i))
+        return out
+
+    if pool == "posters":
+        return [i for i, w in poster_works().items() if matches(words, w[1], w[2])]
+    if pool == "nga":
+        return [i for i, w in nga_works().items() if matches(words, w[1], w[2])]
+    if pool in ("cleveland", "clevelandmodern"):
+        # Its search covers more than titles and artists, so ask for one word and check them all here
+        return collect(_cleveland_search(words))
+    if pool == "vangogh":
+        words = [w for w in words if w not in ("vincent", "gogh")]  # they all are
+        if not words:
+            return [r[1] for r in rows]
+
+    def word_ids(word):
+        if pool == "vangogh":
+            return collect(vangogh_ids(query=word))
+        if pool == "rijks":
+            search = f"{RIJKS_SEARCH}?type=painting&imageAvailable=true&"
+            return [i for field in ("title", "creator")
+                    for i in collect(rijks_search(search + urllib.parse.urlencode({field: word})))]
+        # The Met's prints are listed by artist, so an artist's name needs no request
+        by_artist = [r[1] for r in rows if r[2] and matches([word], r[2])]
+        if by_artist:
+            return by_artist
+        fields = ("title",) if any(r[2] for r in rows) else ("title", "artistOrCulture")
+        return [i for field in fields for i in collect(met_search_ids(
+            q=word, departmentId=MET_DEPARTMENTS[pool], **{field: "true"},
+            isPublicDomain="true", hasImages="true"))]
+
+    # The museums don't say how they combine words, so look for each by itself
+    ids = None
+    for word in words:
+        found = dict.fromkeys(word_ids(word))
+        ids = list(found) if ids is None else [i for i in ids if i in found]
+        if not ids:
+            break
+    return ids or []
+
+
+def _cleveland_search(words):
+    skip = 0
+    while True:
+        q = urllib.parse.urlencode({"type": "Painting", "cc0": 1, "has_image": 1, "q": max(words, key=len),
+                                    "fields": "id,title,creators,culture", "limit": 1000, "skip": skip})
+        res = get_json(f"{CLEVELAND_API}?{q}", timeout=60)
+        data = res.get("data")
+        if not isinstance(data, list):
+            raise ValueError("unexpected Cleveland reply")
+        for a in data:
+            culture = a.get("culture") or ""
+            names = [c.get("description") for c in a.get("creators") or []]
+            if matches(words, a.get("title"), *names, *(culture if isinstance(culture, list) else [str(culture)])):
+                yield a["id"]
+        skip += 1000
+        if not data or skip >= res["info"]["total"]:
+            return
+        time.sleep(1)
 
 
 # --- Looking up one work ----------------------------------------------------

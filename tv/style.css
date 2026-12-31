@@ -376,6 +376,22 @@ body.browser { background: #000; }
 .cat-filter.focused { background: rgba(255, 255, 255, 0.1); box-shadow: 0 0 0 3px #e8c98f; }
 .cat-filter.focused .arrow { border-color: #e8c98f; }
 
+#search-input {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  height: 26px;
+  font: 300 22px/26px "Inter", sans-serif;
+  color: #fff;
+  text-overflow: ellipsis;
+  outline: none;
+}
+#search-input::placeholder { color: rgba(255, 255, 255, 0.45); }
+.cat-filter.editing { background: rgba(0, 0, 0, 0.3); }
+
 /* Wider than the tiles, so the frame of the chosen one isn't cut off */
 .cat-view {
   position: absolute;
@@ -431,6 +447,7 @@ body.browser { background: #000; }
   font-weight: 300;
   line-height: 1.6;
   color: rgba(241, 235, 225, 0.8);
+  white-space: pre-line;
 }
 .cat-footer {
   position: absolute;

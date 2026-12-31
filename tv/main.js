@@ -792,15 +792,22 @@
   var filters = Array.prototype.slice.call(document.querySelectorAll(".cat-filter"));
   var cat = null;          // what's being browsed; kept, so reopening returns to the same spot
   var catFilter = null;    // {collection, subject}; starts as the slideshow's own
+  var catSearch = "";      // words in the title or artist's name
+  var unsearched = null;   // the filter from before the search
 
-  function resetCatalogue() { cat = null; catFilter = null; $("cat-grid").innerHTML = ""; }
+  function resetCatalogue() {
+    cat = null;
+    catFilter = unsearched = null;
+    catSearch = "";
+    $("cat-grid").innerHTML = "";
+  }
 
   function newCatalogue() {
     cat = {
       ids: [], known: {},  // the works to choose from, as far as known
       at: 0,               // how many of those have been looked up
       works: [],           // the ones that can be shown, with their details
-      busy: 0, errors: 0, pending: true, problem: "",
+      busy: 0, errors: 0, pending: true, incomplete: false, problem: "",
       focus: 0, top: 0,    // the focused tile, and the first row in view
       zone: "grid", filter: 0,
       tiles: {}
@@ -846,12 +853,14 @@
     if (c !== cat) return;
     if (!catOpen) return setTimeout(function () { loadIds(c); }, 3000);
     request("GET", "/api/catalogue?collection=" + encodeURIComponent(catFilter.collection) +
-            "&subject=" + encodeURIComponent(catFilter.subject)).then(function (res) {
+            "&subject=" + encodeURIComponent(catFilter.subject) +
+            (catSearch ? "&search=" + encodeURIComponent(catSearch) : "")).then(function (res) {
       if (c !== cat) return;
       res.works.forEach(function (id) {
         if (!c.known[id]) { c.known[id] = true; c.ids.push(id); }
       });
       c.pending = res.pending;
+      c.incomplete = !!res.incomplete;
       if (c.pending) setTimeout(function () { loadIds(c); }, 2500);
       renderCatalogue();
     }, function (e) {
@@ -880,12 +889,17 @@
     }).then(function () { if (c === cat && catOpen) renderCatalogue(); });
   }
 
-  function renderCatalogue() {
+  function renderFilters() {
     filters.forEach(function (el, i) {
       var key = el.getAttribute("data-key");
       el.classList.toggle("focused", !!cat && cat.zone === "filters" && cat.filter === i);
+      if (key === "search") return renderSearch(el);
       el.querySelector(".value").textContent = catFilter ? describe(key, catFilter[key]) : "—";
     });
+  }
+
+  function renderCatalogue() {
+    renderFilters();
     if (!cat || cat.problem) {
       $("cat-grid").innerHTML = "";
       $("cat-count").textContent = "";
@@ -899,6 +913,8 @@
     if (row < cat.top) cat.top = row;
     if (row >= cat.top + ROWS) cat.top = row - ROWS + 1;
     $("cat-grid").style.transform = "translateY(" + (-cat.top * TILE_H) + "px)";
+    // Nothing found: back to the search field, to try something else
+    if (catSearch && !total && !cat.pending && cat.zone === "grid") { cat.zone = "filters"; cat.filter = 0; renderFilters(); }
     // Only the rows in view, and one on either side, are in the page
     var from = Math.max(0, cat.top - 1) * COLS, to = Math.min((cat.top + ROWS + 1) * COLS, total);
     Object.keys(cat.tiles).forEach(function (i) {
@@ -907,14 +923,67 @@
     for (var i = from; i < to; i++) renderTile(i);
     var message = "";
     if (!total) {
-      message = cat.pending ? "Gathering this collection. The first time this can take a few minutes."
+      message = catSearch ? searchMessage()
+        : cat.pending ? "Gathering this collection. The first time this can take a few minutes."
         : cat.errors ? "The museum can't be reached right now. Try another collection."
         : "This collection has no works of this type";
     }
     $("cat-message").textContent = message;
     $("cat-count").textContent = cat.ids.length ? cat.ids.length.toLocaleString() + (cat.ids.length === 1 ? " work" : " works") +
-      (cat.pending ? ", finding more…" : "") : "";
+      (cat.pending ? ", finding more…" : cat.incomplete ? "; not every museum could be searched" : "") : "";
   }
+
+  // --- Searching the catalogue ---
+
+  var searching = false; // while typing
+
+  function renderSearch(el) {
+    el.classList.toggle("editing", searching);
+    if (searching) return;
+    var old = server && !server.search; // a helper from before searching existed
+    $("search-input").placeholder = old ? "Update the Raspberry Pi first" : "Title or artist";
+    $("search-input").value = catSearch;
+  }
+
+  function searchMessage() {
+    var what = "“" + catSearch + "”";
+    if (cat.pending) return "Searching the museums for " + what + "…";
+    if (cat.errors) return "The museum can't be reached right now. Try again in a moment.";
+    if (cat.incomplete) return "Nothing found for " + what + ", but not every museum could be searched.\nTry again in a minute.";
+    if (catFilter.collection !== "all" || catFilter.subject !== "all") {
+      return "Nothing found for " + what + " here. Try the collection Everything with all types.";
+    }
+    return "Nothing found for " + what + ". Try fewer words, or the title in English.";
+  }
+
+  function startSearch() {
+    if (!server || !server.search) return;
+    searching = true;
+    renderCatalogue();
+    $("search-input").focus();
+    $("search-input").select();
+  }
+
+  // As with the Pi's address, only Cancel keeps the old search
+  function endSearch(save) {
+    if (!searching) return;
+    searching = false;
+    var text = $("search-input").value.replace(/\s+/g, " ").trim();
+    $("search-input").blur();
+    if (!save || text === catSearch || !cat || cat.problem) return renderCatalogue();
+    if (text && !catSearch) {
+      // A new search covers everything; the filters can narrow it down after
+      unsearched = catFilter;
+      catFilter = { collection: "all", subject: "all" };
+    } else if (!text && unsearched) {
+      catFilter = unsearched;
+      unsearched = null;
+    }
+    catSearch = text;
+    newCatalogue();
+    renderCatalogue();
+  }
+  $("search-input").addEventListener("blur", function () { endSearch(true); });
 
   function renderTile(i) {
     var t = cat.tiles[i], w = cat.works[i];
@@ -944,8 +1013,8 @@
     if (k === KEY.BACK || k === KEY.ESC) return closeCatalogue();
     if (!cat || cat.problem) return;
     if (cat.zone === "filters") {
-      if (k === KEY.LEFT) cat.filter = 0;
-      else if (k === KEY.RIGHT) cat.filter = 1;
+      if (k === KEY.LEFT) cat.filter = Math.max(0, cat.filter - 1);
+      else if (k === KEY.RIGHT) cat.filter = Math.min(filters.length - 1, cat.filter + 1);
       else if (k === KEY.DOWN) cat.zone = "grid";
       else if (k === KEY.ENTER) return openFilter();
       return renderCatalogue();
@@ -962,6 +1031,7 @@
 
   function openFilter() {
     var el = filters[cat.filter], key = el.getAttribute("data-key"), list = $("cat-menu");
+    if (key === "search") return startSearch();
     var opts = OPTIONS[key]();
     if (!opts.length) return;
     list.style.top = el.offsetTop + el.offsetHeight + 56 + "px";
@@ -1051,6 +1121,11 @@
     }
 
     if (catOpen) {
+      if (searching) {
+        if (k === KEY.ENTER || k === KEY.DONE || k === KEY.BACK) { endSearch(true); e.preventDefault(); }
+        else if (k === KEY.CANCEL || k === KEY.ESC) { endSearch(false); e.preventDefault(); }
+        return; // other keys go to the text field
+      }
       e.preventDefault();
       return menu ? menuKey(k) : catalogueKey(k);
     }

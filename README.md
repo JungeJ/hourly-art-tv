@@ -37,7 +37,8 @@ label and a clock.
   text adapts to how light the artwork is underneath.
 - **Choose what you see:** by museum, and by type of art, such as landscapes,
   portraits or still lifes.
-- **Or pick one yourself:** a catalogue with previews of thousands of works.
+- **Or pick one yourself:** a catalogue with previews of thousands of works, which you can
+  search by title or artist.
 - **Everything on the remote:** collection, type of art, interval (15 minutes
   to 6 hours), surround, label and clock.
 - **Filters** for nudity (always on) and religious scenes (optional).
@@ -230,6 +231,13 @@ change what the hourly rotation shows. With the Pi, a work that isn't cached
 yet is shown in HD first, until its 4K version is ready. A chosen artwork stays for at least half
 the interval, then the rotation continues.
 
+To **search**, go up from the first row to **Search**, press OK, type words from
+the title or the artist's name, such as `night watch` or `monet`, and choose
+**Done**. A new search looks through every collection; you can narrow it down
+with the collection and type of art. Searching all museums can take a while, so
+results appear as they come in. To see everything again, empty the search.
+Museums mostly list English titles.
+
 In the settings, ▲ ▼ choose a row and OK opens its list of choices. ◀ ▶ step
 through them without opening the list.
 
@@ -382,6 +390,7 @@ helper falls back on its cache.
 | `GET /api/current` | The current artwork, or 503 while the first is prepared |
 | `POST /api/next` | Skip to the next artwork |
 | `GET /api/catalogue?collection=&subject=` | IDs of the works to choose from |
+| `GET /api/catalogue?...&search=` | Only the works with these words in the title or artist's name |
 | `GET /api/work?id=` | Title, artist and preview of one work |
 | `POST /api/show` | Show a chosen work: `{"id": "..."}` |
 | `GET` or `POST /api/settings` | Read or change the settings |
@@ -408,7 +417,7 @@ keys, Enter and Esc.
 
 **Adding a museum:** write a function that lists its works and one that looks
 up a single work in `helper/sources.py`, then add the source to `POOLS`,
-`EXTRA_BUILDERS`, `subject_ids()` and `lookup()`, and to `COLLECTIONS` in
+`EXTRA_BUILDERS`, `subject_ids()`, `search_ids()` and `lookup()`, and to `COLLECTIONS` in
 `helper/server.py`.
 Do the same in `tv/local.js` for HD mode, and add its name in `tv/main.js`.
 Please respect each museum's terms and space out your requests.

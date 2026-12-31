@@ -61,6 +61,10 @@
   <div id="catalogue" aria-hidden="true">
     <div class="cat-head">
       <div class="cat-title">Choose an artwork</div>
+      <div class="cat-filter" data-key="search">
+        <div class="row-name">Search</div>
+        <input id="search-input" type="text" maxlength="100" placeholder="Title or artist" spellcheck="false" autocomplete="off">
+      </div>
       <div class="cat-filter" data-key="collection">
         <div class="row-name">Collection</div>
         <div class="row-value"><span class="value"></span><span class="arrow"></span></div>
@@ -75,7 +79,7 @@
     <div class="cat-footer">
       <span class="key">OK</span>show this artwork
       <span class="sep"></span>
-      <span class="key">▲</span>collection and type
+      <span class="key">▲</span>search, collection and type
       <span class="sep"></span>
       <span class="key">↩</span>back
       <span id="cat-count"></span>
